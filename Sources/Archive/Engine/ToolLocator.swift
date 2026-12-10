@@ -4,6 +4,7 @@ public struct ToolInventory: Sendable {
     public let unar: URL?
     public let lsar: URL?
     public let sevenZip: URL?
+    public let rar: URL?
     public let zip: URL?
     public let unzip: URL?
     public let tar: URL?
@@ -34,6 +35,8 @@ public struct ToolInventory: Sendable {
             return zip != nil || sevenZip != nil
         case .sevenZ:
             return sevenZip != nil
+        case .rar:
+            return rar != nil
         case .tar:
             return tar != nil
         case .tarGz:
@@ -56,6 +59,8 @@ public struct ToolInventory: Sendable {
         switch format {
         case .sevenZ:
             return "Requires 7zz/7z (brew install sevenzip)"
+        case .rar:
+            return "Requires rar (brew install --cask rar or rarlab.com)"
         case .tarXz:
             return "Requires xz (brew install xz)"
         case .tarZst:
@@ -92,6 +97,7 @@ public enum ToolLocator {
             unar: findExecutable("unar"),
             lsar: findExecutable("lsar"),
             sevenZip: findExecutable("7zz") ?? findExecutable("7z"),
+            rar: findExecutable("rar"),
             zip: findExecutable("zip"),
             unzip: findExecutable("unzip"),
             tar: findExecutable("tar"),

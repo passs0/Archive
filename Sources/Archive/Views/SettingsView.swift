@@ -84,6 +84,7 @@ public struct SettingsView: View {
                 toolRow("zstd", url: viewModel.tools.zstd, installHint: "brew install zstd")
                 toolRow("xz", url: viewModel.tools.xz, installHint: "brew install xz")
                 toolRow("7zz / 7z", url: viewModel.tools.sevenZip, installHint: "brew install sevenzip")
+                toolRow("rar", url: viewModel.tools.rar, installHint: "brew install --cask rar")
             } header: {
                 Text("Optional Format Tools")
             } footer: {

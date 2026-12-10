@@ -154,7 +154,9 @@ public actor ArchiveEngine {
         archiveURL: URL,
         destinationDirectory: URL? = nil,
         password: String? = nil,
-        options: DecompressOptions = DecompressOptions()
+        options: DecompressOptions = DecompressOptions(),
+        expectedEntryCount: Int = 0,
+        onProgress: (@Sendable (Double) -> Void)? = nil
     ) async throws -> URL {
         guard FileManager.default.fileExists(atPath: archiveURL.path) else {
             throw ArchiveError.invalidInput("Archive not found: \(archiveURL.lastPathComponent)")
@@ -199,7 +201,9 @@ public actor ArchiveEngine {
                     archiveURL: archiveURL,
                     targetDir: targetDir,
                     password: password,
-                    options: options
+                    options: options,
+                    expectedEntryCount: expectedEntryCount,
+                    onProgress: onProgress
                 )
                 return targetDir
             } catch ArchiveError.commandFailed(_, _, let details) {
@@ -210,7 +214,8 @@ public actor ArchiveEngine {
                         archiveURL: archiveURL,
                         targetDir: targetDir,
                         password: password,
-                        options: options
+                        options: options,
+                        onProgress: onProgress
                     )
                     return targetDir
                 }
@@ -224,7 +229,8 @@ public actor ArchiveEngine {
                 archiveURL: archiveURL,
                 targetDir: targetDir,
                 password: password,
-                options: options
+                options: options,
+                onProgress: onProgress
             )
             return targetDir
         }
@@ -260,7 +266,9 @@ public actor ArchiveEngine {
         archiveURL: URL,
         targetDir: URL,
         password: String?,
-        options: DecompressOptions
+        options: DecompressOptions,
+        expectedEntryCount: Int,
+        onProgress: (@Sendable (Double) -> Void)?
     ) async throws {
         var args = ["-o", targetDir.path]
 
@@ -285,8 +293,20 @@ public actor ArchiveEngine {
         }
 
         args.append(archiveURL.path)
+        if let selected = options.selectedEntryPaths, !selected.isEmpty {
+            args.append(contentsOf: selected)
+        }
 
-        let result = try await runProcess(executable: unar, arguments: args)
+        let total = max(1, options.selectedEntryPaths?.count ?? expectedEntryCount)
+        let counter = ProgressCounter(total: total)
+
+        let result = try await runProcess(executable: unar, arguments: args) { chunk in
+            guard let onProgress else { return }
+            let completed = chunk.components(separatedBy: "... OK.").count - 1
+            if completed > 0 {
+                onProgress(counter.advance(by: completed))
+            }
+        }
         let combined = (result.stdoutString + "\n" + result.stderrString).lowercased()
 
         if result.exitCode != 0 {
@@ -296,6 +316,7 @@ public actor ArchiveEngine {
             let details = result.stderrString.isEmpty ? result.stdoutString : result.stderrString
             throw ArchiveError.commandFailed(tool: "unar", code: result.exitCode, details: details)
         }
+        onProgress?(1.0)
     }
 
     private func decompressWithSevenZip(
@@ -303,9 +324,10 @@ public actor ArchiveEngine {
         archiveURL: URL,
         targetDir: URL,
         password: String?,
-        options: DecompressOptions
+        options: DecompressOptions,
+        onProgress: (@Sendable (Double) -> Void)?
     ) async throws {
-        var args = ["x", "-y"]
+        var args = ["x", "-y", "-bsp1"]
         switch options.conflictPolicy {
         case .overwrite: args.append("-aoa")
         case .rename: args.append("-aou")
@@ -318,8 +340,15 @@ public actor ArchiveEngine {
         }
         args.append("-o\(targetDir.path)")
         args.append(archiveURL.path)
+        if let selected = options.selectedEntryPaths, !selected.isEmpty {
+            args.append(contentsOf: selected)
+        }
 
-        let res = try await runProcess(executable: sevenZip, arguments: args)
+        let res = try await runProcess(executable: sevenZip, arguments: args) { chunk in
+            if let onProgress, let pct = Self.parseSevenZipPercent(chunk) {
+                onProgress(pct)
+            }
+        }
         let combined = (res.stdoutString + "\n" + res.stderrString).lowercased()
         if res.exitCode != 0 {
             if isPasswordError(combined) {
@@ -327,6 +356,7 @@ public actor ArchiveEngine {
             }
             throw ArchiveError.commandFailed(tool: sevenZip.lastPathComponent, code: res.exitCode, details: res.stderrString)
         }
+        onProgress?(1.0)
     }
 
     // MARK: - Compression
@@ -334,7 +364,8 @@ public actor ArchiveEngine {
     public func compress(
         inputs: [URL],
         outputURL: URL,
-        options: CompressOptions = CompressOptions()
+        options: CompressOptions = CompressOptions(),
+        onProgress: (@Sendable (Double) -> Void)? = nil
     ) async throws -> URL {
         guard !inputs.isEmpty else {
             throw ArchiveError.invalidInput("Select at least one file or folder to compress.")
@@ -376,7 +407,8 @@ public actor ArchiveEngine {
                 level: options.level,
                 password: cleanPassword,
                 splitVolumeMB: options.splitVolumeMB,
-                excludeMacMetadata: options.excludeMacMetadata
+                excludeMacMetadata: options.excludeMacMetadata,
+                onProgress: onProgress
             )
 
         case .sevenZ:
@@ -387,6 +419,19 @@ public actor ArchiveEngine {
                 level: options.level,
                 password: cleanPassword,
                 splitVolumeMB: options.splitVolumeMB,
+                excludeMacMetadata: options.excludeMacMetadata,
+                onProgress: onProgress
+            )
+
+        case .rar:
+            try await compressRar(
+                workingDir: staging.workingDirectory,
+                relativeNames: staging.relativeNames,
+                outputURL: outputURL,
+                level: options.level,
+                password: cleanPassword,
+                splitVolumeMB: options.splitVolumeMB,
+                recoveryRecordPercent: options.recoveryRecordPercent,
                 excludeMacMetadata: options.excludeMacMetadata
             )
 
@@ -429,11 +474,12 @@ public actor ArchiveEngine {
         level: CompressionLevel,
         password: String?,
         splitVolumeMB: Int?,
-        excludeMacMetadata: Bool
+        excludeMacMetadata: Bool,
+        onProgress: (@Sendable (Double) -> Void)?
     ) async throws {
         // Prefer 7zz when encrypting (AES-256) or when zip is unavailable.
         if let sevenZip = tools.sevenZip, (password != nil || tools.zip == nil) {
-            var args = ["a", "-tzip", "-mx=\(level.numericLevel)"]
+            var args = ["a", "-tzip", "-bsp1", "-mx=\(level.numericLevel)"]
             if let password {
                 args.append("-p\(password)")
                 args.append("-mem=AES256")
@@ -446,10 +492,15 @@ public actor ArchiveEngine {
             }
             args.append(outputURL.path)
             args.append(contentsOf: relativeNames)
-            let res = try await runProcess(executable: sevenZip, arguments: args, currentDirectory: workingDir)
+            let res = try await runProcess(executable: sevenZip, arguments: args, currentDirectory: workingDir) { chunk in
+                if let onProgress, let pct = Self.parseSevenZipPercent(chunk) {
+                    onProgress(pct)
+                }
+            }
             if res.exitCode != 0 {
                 throw ArchiveError.commandFailed(tool: sevenZip.lastPathComponent, code: res.exitCode, details: res.stderrString)
             }
+            onProgress?(1.0)
             return
         }
 
@@ -471,6 +522,7 @@ public actor ArchiveEngine {
             if res.exitCode != 0 {
                 throw ArchiveError.commandFailed(tool: "zip", code: res.exitCode, details: res.stderrString)
             }
+            onProgress?(1.0)
             return
         }
 
@@ -484,13 +536,14 @@ public actor ArchiveEngine {
         level: CompressionLevel,
         password: String?,
         splitVolumeMB: Int?,
-        excludeMacMetadata: Bool
+        excludeMacMetadata: Bool,
+        onProgress: (@Sendable (Double) -> Void)?
     ) async throws {
         guard let sevenZip = tools.sevenZip else {
             throw ArchiveError.toolMissing("7zz/7z is not installed. Install with: brew install sevenzip")
         }
 
-        var args = ["a", "-t7z", "-mx=\(level.numericLevel)"]
+        var args = ["a", "-t7z", "-bsp1", "-mx=\(level.numericLevel)"]
         if let password {
             args.append("-p\(password)")
             args.append("-mhe=on")
@@ -504,9 +557,51 @@ public actor ArchiveEngine {
         args.append(outputURL.path)
         args.append(contentsOf: relativeNames)
 
-        let res = try await runProcess(executable: sevenZip, arguments: args, currentDirectory: workingDir)
+        let res = try await runProcess(executable: sevenZip, arguments: args, currentDirectory: workingDir) { chunk in
+            if let onProgress, let pct = Self.parseSevenZipPercent(chunk) {
+                onProgress(pct)
+            }
+        }
         if res.exitCode != 0 {
             throw ArchiveError.commandFailed(tool: sevenZip.lastPathComponent, code: res.exitCode, details: res.stderrString)
+        }
+        onProgress?(1.0)
+    }
+
+    private func compressRar(
+        workingDir: URL,
+        relativeNames: [String],
+        outputURL: URL,
+        level: CompressionLevel,
+        password: String?,
+        splitVolumeMB: Int?,
+        recoveryRecordPercent: Int?,
+        excludeMacMetadata: Bool
+    ) async throws {
+        guard let rar = tools.rar else {
+            throw ArchiveError.toolMissing("rar is not installed. Install via brew install --cask rar or rarlab.com")
+        }
+
+        let rarLevel = max(0, min(5, level.numericLevel * 5 / 9))
+        var args = ["a", "-r", "-ep1", "-m\(rarLevel)"]
+        if let password {
+            args.append("-hp\(password)")
+        }
+        if let splitVolumeMB, splitVolumeMB > 0 {
+            args.append("-v\(splitVolumeMB)m")
+        }
+        if let recoveryRecordPercent, recoveryRecordPercent > 0 {
+            args.append("-rr\(recoveryRecordPercent)p")
+        }
+        if excludeMacMetadata {
+            args.append(contentsOf: ["-x*.DS_Store", "-x*/.DS_Store", "-x__MACOSX"])
+        }
+        args.append(outputURL.path)
+        args.append(contentsOf: relativeNames)
+
+        let res = try await runProcess(executable: rar, arguments: args, currentDirectory: workingDir)
+        if res.exitCode != 0 {
+            throw ArchiveError.commandFailed(tool: "rar", code: res.exitCode, details: res.stderrString)
         }
     }
 
@@ -826,12 +921,29 @@ public actor ArchiveEngine {
             || text.contains("wrong key")
     }
 
+    private static let sevenZipPercentRegex: NSRegularExpression? = {
+        try? NSRegularExpression(pattern: #"(?:^|\s)(\d{1,3})%"#)
+    }()
+
+    private static func parseSevenZipPercent(_ text: String) -> Double? {
+        guard let regex = sevenZipPercentRegex else { return nil }
+        let nsRange = NSRange(text.startIndex..., in: text)
+        let matches = regex.matches(in: text, range: nsRange)
+        guard let last = matches.last,
+              let range = Range(last.range(at: 1), in: text),
+              let value = Double(text[range]) else {
+            return nil
+        }
+        return min(1.0, max(0.0, value / 100.0))
+    }
+
     private func runProcess(
         executable: URL,
         arguments: [String],
         currentDirectory: URL? = nil,
         environment: [String: String]? = nil,
-        stdinData: Data? = nil
+        stdinData: Data? = nil,
+        onStdoutChunk: (@Sendable (String) -> Void)? = nil
     ) async throws -> ProcessOutput {
         try Task.checkCancellation()
 
@@ -853,17 +965,36 @@ public actor ArchiveEngine {
         let stdinPipe = Pipe()
         process.standardInput = stdinPipe
 
+        let outBuffer = LockedDataBuffer()
+        if let onStdoutChunk {
+            stdoutPipe.fileHandleForReading.readabilityHandler = { handle in
+                let chunk = handle.availableData
+                guard !chunk.isEmpty else { return }
+                outBuffer.append(chunk)
+                if let str = String(data: chunk, encoding: .utf8), !str.isEmpty {
+                    onStdoutChunk(str)
+                }
+            }
+        }
+
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 process.terminationHandler = { proc in
-                    let outData = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
+                    stdoutPipe.fileHandleForReading.readabilityHandler = nil
+                    let remainingOut = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
+                    outBuffer.append(remainingOut)
+                    if let onStdoutChunk,
+                       !remainingOut.isEmpty,
+                       let str = String(data: remainingOut, encoding: .utf8), !str.isEmpty {
+                        onStdoutChunk(str)
+                    }
                     let errData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
                     if proc.terminationReason == .uncaughtSignal && Task.isCancelled {
                         continuation.resume(throwing: ArchiveError.cancelled)
                     } else {
                         continuation.resume(returning: ProcessOutput(
                             exitCode: proc.terminationStatus,
-                            stdout: outData,
+                            stdout: outBuffer.snapshot(),
                             stderr: errData
                         ))
                     }
@@ -876,6 +1007,7 @@ public actor ArchiveEngine {
                     }
                     try? stdinPipe.fileHandleForWriting.close()
                 } catch {
+                    stdoutPipe.fileHandleForReading.readabilityHandler = nil
                     continuation.resume(throwing: error)
                 }
             }
@@ -884,5 +1016,42 @@ public actor ArchiveEngine {
                 process.terminate()
             }
         }
+    }
+}
+
+private final class LockedDataBuffer: @unchecked Sendable {
+    private let lock = NSLock()
+    private var data = Data()
+
+    func append(_ chunk: Data) {
+        guard !chunk.isEmpty else { return }
+        lock.lock()
+        data.append(chunk)
+        lock.unlock()
+    }
+
+    func snapshot() -> Data {
+        lock.lock()
+        let copy = data
+        lock.unlock()
+        return copy
+    }
+}
+
+private final class ProgressCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private let total: Int
+    private var completed = 0
+
+    init(total: Int) {
+        self.total = max(1, total)
+    }
+
+    func advance(by delta: Int) -> Double {
+        lock.lock()
+        completed = min(total, completed + delta)
+        let fraction = Double(completed) / Double(total)
+        lock.unlock()
+        return fraction
     }
 }

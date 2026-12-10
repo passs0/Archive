@@ -8,6 +8,7 @@ public enum CompressionFormat: String, CaseIterable, Identifiable, Sendable, Cod
     case tarBz2 = "TAR.BZ2"
     case tar = "TAR"
     case sevenZ = "7Z"
+    case rar = "RAR"
     case cpgz = "CPGZ"
     case dmg = "DMG"
 
@@ -22,6 +23,7 @@ public enum CompressionFormat: String, CaseIterable, Identifiable, Sendable, Cod
         case .tarBz2: return "tar.bz2"
         case .tar: return "tar"
         case .sevenZ: return "7z"
+        case .rar: return "rar"
         case .cpgz: return "cpgz"
         case .dmg: return "dmg"
         }
@@ -29,7 +31,7 @@ public enum CompressionFormat: String, CaseIterable, Identifiable, Sendable, Cod
 
     public var supportsPassword: Bool {
         switch self {
-        case .zip, .sevenZ, .dmg:
+        case .zip, .sevenZ, .rar, .dmg:
             return true
         case .tar, .tarGz, .tarBz2, .tarXz, .tarZst, .cpgz:
             return false
@@ -38,16 +40,20 @@ public enum CompressionFormat: String, CaseIterable, Identifiable, Sendable, Cod
 
     public var supportsSplitVolumes: Bool {
         switch self {
-        case .zip, .sevenZ:
+        case .zip, .sevenZ, .rar:
             return true
         case .tar, .tarGz, .tarBz2, .tarXz, .tarZst, .cpgz, .dmg:
             return false
         }
     }
 
+    public var supportsRecoveryRecord: Bool {
+        self == .rar
+    }
+
     public var supportsCompressionLevel: Bool {
         switch self {
-        case .zip, .tarGz, .tarZst, .tarXz, .tarBz2, .sevenZ:
+        case .zip, .tarGz, .tarZst, .tarXz, .tarBz2, .sevenZ, .rar:
             return true
         case .tar, .cpgz, .dmg:
             return false
@@ -63,6 +69,7 @@ public enum CompressionFormat: String, CaseIterable, Identifiable, Sendable, Cod
         case .tarBz2: return "Classic bzip2 tarball"
         case .tar: return "Uncompressed container"
         case .sevenZ: return "7-Zip (AES-256 & high ratio)"
+        case .rar: return "RAR (supports recovery records)"
         case .cpgz: return "macOS CPIO GZip"
         case .dmg: return "macOS Disk Image (UDZO)"
         }
@@ -122,6 +129,7 @@ public struct CompressOptions: Sendable {
     public var level: CompressionLevel
     public var password: String?
     public var splitVolumeMB: Int?
+    public var recoveryRecordPercent: Int?
     public var excludeMacMetadata: Bool
     public var deleteSourceAfterCompression: Bool
 
@@ -130,6 +138,7 @@ public struct CompressOptions: Sendable {
         level: CompressionLevel = .normal,
         password: String? = nil,
         splitVolumeMB: Int? = nil,
+        recoveryRecordPercent: Int? = nil,
         excludeMacMetadata: Bool = true,
         deleteSourceAfterCompression: Bool = false
     ) {
@@ -137,6 +146,7 @@ public struct CompressOptions: Sendable {
         self.level = level
         self.password = password
         self.splitVolumeMB = splitVolumeMB
+        self.recoveryRecordPercent = recoveryRecordPercent
         self.excludeMacMetadata = excludeMacMetadata
         self.deleteSourceAfterCompression = deleteSourceAfterCompression
     }
@@ -147,17 +157,20 @@ public struct DecompressOptions: Sendable {
     public var createSubfolderWhenMultiple: Bool
     public var revealInFinder: Bool
     public var deleteArchiveAfterExtraction: Bool
+    public var selectedEntryPaths: [String]?
 
     public init(
         conflictPolicy: ConflictPolicy = .rename,
         createSubfolderWhenMultiple: Bool = true,
         revealInFinder: Bool = true,
-        deleteArchiveAfterExtraction: Bool = false
+        deleteArchiveAfterExtraction: Bool = false,
+        selectedEntryPaths: [String]? = nil
     ) {
         self.conflictPolicy = conflictPolicy
         self.createSubfolderWhenMultiple = createSubfolderWhenMultiple
         self.revealInFinder = revealInFinder
         self.deleteArchiveAfterExtraction = deleteArchiveAfterExtraction
+        self.selectedEntryPaths = selectedEntryPaths
     }
 }
 
@@ -207,6 +220,47 @@ public enum ArchiveFileDetector {
             || name.hasSuffix(".tar.xz")
             || name.hasSuffix(".tar.zst")
             || name.hasSuffix(".tar.lzma")
+    }
+
+    /// Collapses multi-volume parts (e.g. .z01+.zip, .7z.001+.7z.002, .part1.rar+.part2.rar, .r00+.rar)
+    /// into the single primary entry volume so the archive is extracted once as a whole.
+    public static func primaryVolumes(from urls: [URL]) -> [URL] {
+        guard urls.count > 1 else { return urls }
+        let paths = Set(urls.map { $0.path.lowercased() })
+        let filtered = urls.filter { url in
+            let lower = url.lastPathComponent.lowercased()
+            let dir = url.deletingLastPathComponent().path.lowercased()
+
+            // .z01, .z02 ... when .zip exists
+            if lower.range(of: #"\.z\d{2,}$"#, options: .regularExpression) != nil {
+                let stem = url.deletingPathExtension().lastPathComponent.lowercased()
+                if paths.contains("\(dir)/\(stem).zip") { return false }
+            }
+            // .r00, .r01 ... when .rar exists
+            if lower.range(of: #"\.r\d{2,}$"#, options: .regularExpression) != nil {
+                let stem = url.deletingPathExtension().lastPathComponent.lowercased()
+                if paths.contains("\(dir)/\(stem).rar") { return false }
+            }
+            // .002, .003 ... when .001 exists
+            if let match = lower.range(of: #"\.(\d{3,})$"#, options: .regularExpression) {
+                let num = String(lower[match].dropFirst())
+                if num != "001" {
+                    let prefix = String(lower[..<match.lowerBound])
+                    if paths.contains("\(dir)/\(prefix).001") { return false }
+                }
+            }
+            // .part2.rar, .part02.rar ... when .part1.rar / .part01.rar exists
+            if let match = lower.range(of: #"\.part0*([2-9]\d*)\.rar$"#, options: .regularExpression) {
+                let prefix = String(lower[..<match.lowerBound])
+                if paths.contains("\(dir)/\(prefix).part1.rar")
+                    || paths.contains("\(dir)/\(prefix).part01.rar")
+                    || paths.contains("\(dir)/\(prefix).part001.rar") {
+                    return false
+                }
+            }
+            return true
+        }
+        return filtered.isEmpty ? urls : filtered
     }
 
     public static func strippedArchiveName(for url: URL) -> String {

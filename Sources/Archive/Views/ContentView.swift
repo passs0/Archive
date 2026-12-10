@@ -40,7 +40,7 @@ public struct ContentView: View {
                     }
                 }
                 .pickerStyle(.segmented)
-                .frame(width: 210)
+                .labelsHidden()
             }
             ToolbarItem(placement: .primaryAction) {
                 Button {
@@ -67,7 +67,10 @@ public struct ContentView: View {
                 ArchiveContentsSheet(
                     archiveName: viewModel.selectedItems.first?.lastPathComponent ?? "Archive",
                     inspection: inspection
-                )
+                ) { selectedPaths in
+                    showContentsSheet = false
+                    viewModel.performDecompression(selectedEntryPaths: selectedPaths)
+                }
             }
         }
     }
@@ -344,6 +347,11 @@ public struct ContentView: View {
                 }
             }
 
+            if viewModel.compressFormat.supportsRecoveryRecord {
+                Toggle("Add 5% recovery record (RAR repair protection)", isOn: $viewModel.includeRecoveryRecord)
+                    .font(.subheadline)
+            }
+
             Toggle("Exclude macOS metadata (.DS_Store, resource forks)", isOn: $viewModel.excludeMacMetadata)
                 .font(.subheadline)
         }
@@ -416,23 +424,36 @@ public struct ContentView: View {
                 .padding(8)
                 .background(Color.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
             } else if let status = viewModel.statusMessage {
-                HStack(spacing: 8) {
-                    if viewModel.isProcessing {
-                        ProgressView()
-                            .controlSize(.small)
-                    } else if viewModel.lastOutputURL != nil {
-                        Image(systemName: "checkmark.circle.fill")
-                            .foregroundStyle(.green)
-                    }
-                    Text(status)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    if let outputURL = viewModel.lastOutputURL, !viewModel.isProcessing {
-                        Button("Reveal in Finder") {
-                            NSWorkspace.shared.activateFileViewerSelecting([outputURL])
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 8) {
+                        if viewModel.isProcessing {
+                            if viewModel.progress == nil {
+                                ProgressView()
+                                    .controlSize(.small)
+                            }
+                        } else if viewModel.lastOutputURL != nil {
+                            Image(systemName: "checkmark.circle.fill")
+                                .foregroundStyle(.green)
                         }
-                        .controlSize(.small)
+                        Text(status)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        if viewModel.isProcessing, let progress = viewModel.progress {
+                            Text("\(Int((progress * 100).rounded()))%")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        } else if let outputURL = viewModel.lastOutputURL, !viewModel.isProcessing {
+                            Button("Reveal in Finder") {
+                                NSWorkspace.shared.activateFileViewerSelecting([outputURL])
+                            }
+                            .controlSize(.small)
+                        }
+                    }
+
+                    if viewModel.isProcessing, let progress = viewModel.progress {
+                        ProgressView(value: progress)
+                            .progressViewStyle(.linear)
                     }
                 }
             }
@@ -582,13 +603,23 @@ private struct PasswordPromptSheet: View {
 private struct ArchiveContentsSheet: View {
     let archiveName: String
     let inspection: ArchiveInspection
+    let onExtractSelected: ([String]) -> Void
     @Environment(\.dismiss) private var dismiss
+    @State private var selectedPaths: Set<String> = []
+    @State private var searchText = ""
 
     private static let byteFormatter: ByteCountFormatter = {
         let formatter = ByteCountFormatter()
         formatter.countStyle = .file
         return formatter
     }()
+
+    private var filteredEntries: [ArchiveEntry] {
+        guard !searchText.isEmpty else { return inspection.entries }
+        return inspection.entries.filter {
+            $0.path.localizedCaseInsensitiveContains(searchText)
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -601,12 +632,32 @@ private struct ArchiveContentsSheet: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button("Done") { dismiss() }
-                    .keyboardShortcut(.defaultAction)
+                Button("Select All") {
+                    selectedPaths = Set(filteredEntries.map(\.path))
+                }
+                .controlSize(.small)
+                Button("None") {
+                    selectedPaths.removeAll()
+                }
+                .controlSize(.small)
+                .disabled(selectedPaths.isEmpty)
             }
 
-            List(inspection.entries) { entry in
+            TextField("Filter files…", text: $searchText)
+                .textFieldStyle(.roundedBorder)
+
+            List(filteredEntries) { entry in
                 HStack(spacing: 8) {
+                    Toggle("", isOn: Binding(
+                        get: { selectedPaths.contains(entry.path) },
+                        set: { isOn in
+                            if isOn { selectedPaths.insert(entry.path) }
+                            else { selectedPaths.remove(entry.path) }
+                        }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.checkbox)
+
                     Image(systemName: entry.isDirectory ? "folder" : "doc")
                         .foregroundStyle(.secondary)
                     Text(entry.path)
@@ -627,8 +678,19 @@ private struct ArchiveContentsSheet: View {
                 }
             }
             .listStyle(.inset)
+
+            HStack {
+                Spacer()
+                Button("Close") { dismiss() }
+                Button(selectedPaths.isEmpty ? "Extract Selected" : "Extract Selected (\(selectedPaths.count))") {
+                    onExtractSelected(Array(selectedPaths))
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(selectedPaths.isEmpty)
+                .keyboardShortcut(.defaultAction)
+            }
         }
         .padding(16)
-        .frame(width: 520, height: 380)
+        .frame(width: 560, height: 420)
     }
 }

@@ -34,6 +34,7 @@ public final class ArchiveViewModel {
     public var usePassword = false
     public var password = ""
     public var splitVolumePreset: SplitVolumePreset = .none
+    public var includeRecoveryRecord = true
     public var excludeMacMetadata: Bool {
         didSet { UserDefaults.standard.set(excludeMacMetadata, forKey: "excludeMacMetadata") }
     }
@@ -57,6 +58,7 @@ public final class ArchiveViewModel {
 
     // Execution state
     public var isProcessing = false
+    public var progress: Double?
     public var statusMessage: String?
     public var errorMessage: String?
     public var lastOutputURL: URL?
@@ -110,17 +112,25 @@ public final class ArchiveViewModel {
         errorMessage = nil
         statusMessage = nil
         lastOutputURL = nil
-        selectedItems = valid
+        progress = nil
 
         let allArchives = valid.allSatisfy { ArchiveFileDetector.isArchive($0) }
-        mode = forcedMode ?? (allArchives ? .decompress : .compress)
+        let resolvedMode = forcedMode ?? (allArchives ? .decompress : .compress)
+        mode = resolvedMode
 
-        if mode == .decompress, valid.count == 1 {
-            inspectArchive(valid[0])
-            if openedFromFinder && autoExtractOnOpen {
-                performDecompression()
+        if resolvedMode == .decompress {
+            let primary = ArchiveFileDetector.primaryVolumes(from: valid)
+            selectedItems = primary
+            if primary.count == 1 {
+                inspectArchive(primary[0])
+                if openedFromFinder && autoExtractOnOpen {
+                    performDecompression()
+                }
+            } else {
+                inspection = nil
             }
         } else {
+            selectedItems = valid
             inspection = nil
         }
     }
@@ -288,19 +298,30 @@ public final class ArchiveViewModel {
             level: compressionLevel,
             password: usePassword ? password : nil,
             splitVolumeMB: compressFormat.supportsSplitVolumes ? splitVolumePreset.megabytes : nil,
+            recoveryRecordPercent: (compressFormat.supportsRecoveryRecord && includeRecoveryRecord) ? 5 : nil,
             excludeMacMetadata: excludeMacMetadata,
             deleteSourceAfterCompression: false
         )
 
         isProcessing = true
+        progress = nil
         errorMessage = nil
         statusMessage = "Compressing \(items.count == 1 ? items[0].lastPathComponent : "\(items.count) items")…"
         lastOutputURL = nil
 
         currentTask = Task {
             do {
-                let resultURL = try await engine.compress(inputs: items, outputURL: outputURL, options: options)
+                let resultURL = try await engine.compress(
+                    inputs: items,
+                    outputURL: outputURL,
+                    options: options
+                ) { fraction in
+                    Task { @MainActor [weak self] in
+                        self?.progress = fraction
+                    }
+                }
                 self.isProcessing = false
+                self.progress = nil
                 self.lastOutputURL = resultURL
                 self.statusMessage = "Created \(resultURL.lastPathComponent)"
                 if self.revealInFinder {
@@ -308,16 +329,21 @@ public final class ArchiveViewModel {
                 }
             } catch is CancellationError, ArchiveError.cancelled {
                 self.isProcessing = false
+                self.progress = nil
                 self.statusMessage = "Compression cancelled."
             } catch {
                 self.isProcessing = false
+                self.progress = nil
                 self.errorMessage = error.localizedDescription
                 self.statusMessage = nil
             }
         }
     }
 
-    public func performDecompression(passwordOverride: String? = nil) {
+    public func performDecompression(
+        passwordOverride: String? = nil,
+        selectedEntryPaths: [String]? = nil
+    ) {
         let archives = selectedItems.filter { ArchiveFileDetector.isArchive($0) }
         let targets = archives.isEmpty ? selectedItems : archives
         guard !targets.isEmpty, !isProcessing else { return }
@@ -327,14 +353,21 @@ public final class ArchiveViewModel {
             conflictPolicy: conflictPolicy,
             createSubfolderWhenMultiple: createSubfolderWhenMultiple,
             revealInFinder: revealInFinder,
-            deleteArchiveAfterExtraction: false
+            deleteArchiveAfterExtraction: false,
+            selectedEntryPaths: selectedEntryPaths
         )
         let destination = customDestinationURL
+        let entryCount = inspection?.entryCount ?? 0
 
         isProcessing = true
+        progress = nil
         errorMessage = nil
         lastOutputURL = nil
-        statusMessage = "Extracting \(targets.count == 1 ? targets[0].lastPathComponent : "\(targets.count) archives")…"
+        if let selectedEntryPaths, !selectedEntryPaths.isEmpty {
+            statusMessage = "Extracting \(selectedEntryPaths.count) selected item(s)…"
+        } else {
+            statusMessage = "Extracting \(targets.count == 1 ? targets[0].lastPathComponent : "\(targets.count) archives")…"
+        }
 
         currentTask = Task {
             var lastDest: URL?
@@ -344,25 +377,34 @@ public final class ArchiveViewModel {
                         archiveURL: archive,
                         destinationDirectory: destination,
                         password: activePassword,
-                        options: options
-                    )
+                        options: options,
+                        expectedEntryCount: entryCount
+                    ) { fraction in
+                        Task { @MainActor [weak self] in
+                            self?.progress = fraction
+                        }
+                    }
                     lastDest = dest
                 } catch ArchiveError.passwordRequired {
                     self.isProcessing = false
+                    self.progress = nil
                     self.statusMessage = nil
                     self.passwordPromptRequest = PasswordPromptRequest(archiveURL: archive, isRetry: false)
                     return
                 } catch ArchiveError.wrongPassword {
                     self.isProcessing = false
+                    self.progress = nil
                     self.statusMessage = nil
                     self.passwordPromptRequest = PasswordPromptRequest(archiveURL: archive, isRetry: true)
                     return
                 } catch is CancellationError, ArchiveError.cancelled {
                     self.isProcessing = false
+                    self.progress = nil
                     self.statusMessage = "Extraction cancelled."
                     return
                 } catch {
                     self.isProcessing = false
+                    self.progress = nil
                     self.errorMessage = error.localizedDescription
                     self.statusMessage = nil
                     return
@@ -370,6 +412,7 @@ public final class ArchiveViewModel {
             }
 
             self.isProcessing = false
+            self.progress = nil
             self.lastOutputURL = lastDest
             self.statusMessage = targets.count == 1
                 ? "Extracted \(targets[0].lastPathComponent)"
