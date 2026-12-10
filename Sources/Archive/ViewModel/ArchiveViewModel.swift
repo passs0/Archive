@@ -58,6 +58,7 @@ public final class ArchiveViewModel {
 
     // Execution state
     public var isProcessing = false
+    public var isInstallingEngine = false
     public var progress: Double?
     public var statusMessage: String?
     public var errorMessage: String?
@@ -139,6 +140,26 @@ public final class ArchiveViewModel {
         let updated = ToolLocator.discover()
         tools = updated
         engine = ArchiveEngine(tools: updated)
+    }
+
+    public func installUnarEngine() {
+        guard !isInstallingEngine else { return }
+        isInstallingEngine = true
+        errorMessage = nil
+        statusMessage = "Downloading unar engine…"
+
+        Task {
+            do {
+                _ = try await EngineInstaller.downloadAndInstallUnar()
+                self.refreshTools()
+                self.isInstallingEngine = false
+                self.statusMessage = "Installed unar & lsar to Application Support."
+            } catch {
+                self.isInstallingEngine = false
+                self.statusMessage = nil
+                self.errorMessage = error.localizedDescription
+            }
+        }
     }
 
     public func clearSelection() {

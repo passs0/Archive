@@ -91,6 +91,17 @@ public struct SettingsView: View {
                 Text("Optional Format Tools")
             } footer: {
                 HStack {
+                    if viewModel.tools.unar == nil {
+                        if viewModel.isInstallingEngine {
+                            ProgressView()
+                                .controlSize(.small)
+                        } else {
+                            Button("Download unar Engine…") {
+                                viewModel.installUnarEngine()
+                            }
+                            .controlSize(.small)
+                        }
+                    }
                     Spacer()
                     Button("Verify Tools") {
                         viewModel.refreshTools()

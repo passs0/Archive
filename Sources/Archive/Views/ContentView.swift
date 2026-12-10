@@ -84,20 +84,26 @@ public struct ContentView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("unar not found on this Mac")
                     .font(.caption.weight(.semibold))
-                Text("Install with: brew install unar")
+                Text("Install via Homebrew (brew install unar) or download directly.")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }
             Spacer()
-            Button("Copy") {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString("brew install unar", forType: .string)
+            if viewModel.isInstallingEngine {
+                ProgressView()
+                    .controlSize(.small)
+            } else {
+                Button("Download Engine") {
+                    viewModel.installUnarEngine()
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+
+                Button("Verify") {
+                    viewModel.refreshTools()
+                }
+                .controlSize(.small)
             }
-            .controlSize(.small)
-            Button("Verify") {
-                viewModel.refreshTools()
-            }
-            .controlSize(.small)
         }
         .padding(10)
         .background(Color.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
