@@ -345,6 +345,21 @@ public actor ArchiveEngine {
             return targetDir
         }
 
+        if (lowerName.hasSuffix(".tar") || lowerName.hasSuffix(".tar.gz") || lowerName.hasSuffix(".tgz")
+            || lowerName.hasSuffix(".tar.bz2") || lowerName.hasSuffix(".tbz2") || lowerName.hasSuffix(".tbz")),
+           let tar = tools.tar {
+            var args = ["-xf", archiveURL.path, "-C", targetDir.path]
+            if let selected = options.selectedEntryPaths, !selected.isEmpty {
+                args.append(contentsOf: selected)
+            }
+            let res = try await runProcess(executable: tar, arguments: args)
+            if res.exitCode != 0 {
+                throw ArchiveError.commandFailed(tool: "tar", code: res.exitCode, details: res.stderrString)
+            }
+            onProgress?(1.0)
+            return targetDir
+        }
+
         throw ArchiveError.toolMissing("unar is not installed. Install with: brew install unar")
     }
 

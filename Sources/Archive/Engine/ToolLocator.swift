@@ -84,6 +84,9 @@ public enum ToolLocator {
         var dirs: [String] = []
         let bundledHelpers = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers").path
         dirs.append(bundledHelpers)
+        if let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
+            dirs.append(appSupport.appendingPathComponent("Archive/bin").path)
+        }
         dirs.append(contentsOf: [
             "/opt/homebrew/bin",
             "/usr/local/bin",
