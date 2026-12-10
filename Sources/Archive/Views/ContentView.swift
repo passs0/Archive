@@ -1,0 +1,565 @@
+import AppKit
+import SwiftUI
+import UniformTypeIdentifiers
+
+public struct ContentView: View {
+    @Bindable var viewModel: ArchiveViewModel
+    @State private var isDropTargeted = false
+    @State private var showPassword = false
+    @State private var showContentsSheet = false
+
+    private static let byteFormatter: ByteCountFormatter = {
+        let formatter = ByteCountFormatter()
+        formatter.countStyle = .file
+        return formatter
+    }()
+
+    public init(viewModel: ArchiveViewModel) {
+        self.viewModel = viewModel
+    }
+
+    public var body: some View {
+        VStack(spacing: 14) {
+            dropZone
+            if !viewModel.selectedItems.isEmpty {
+                optionsCard
+            }
+            statusFooter
+        }
+        .padding(16)
+        .frame(minWidth: 440, idealWidth: 460, maxWidth: 620, minHeight: 480, idealHeight: 540)
+        .background(.windowBackground)
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                Picker("Mode", selection: $viewModel.mode) {
+                    ForEach(OperationMode.allCases) { mode in
+                        Text(mode.rawValue).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .frame(width: 210)
+            }
+            ToolbarItem(placement: .primaryAction) {
+                Button {
+                    viewModel.openFilePanel()
+                } label: {
+                    Label("Add Files", systemImage: "plus")
+                }
+                .help("Open files or archives (⌘O)")
+            }
+        }
+        .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
+            handleDrop(providers)
+        }
+        .sheet(item: $viewModel.passwordPromptRequest) { request in
+            PasswordPromptSheet(request: request) { enteredPassword in
+                viewModel.passwordPromptRequest = nil
+                viewModel.performDecompression(passwordOverride: enteredPassword)
+            } onCancel: {
+                viewModel.passwordPromptRequest = nil
+            }
+        }
+        .sheet(isPresented: $showContentsSheet) {
+            if let inspection = viewModel.inspection {
+                ArchiveContentsSheet(
+                    archiveName: viewModel.selectedItems.first?.lastPathComponent ?? "Archive",
+                    inspection: inspection
+                )
+            }
+        }
+    }
+
+    // MARK: - Drop Zone
+
+    private var dropZone: some View {
+        Group {
+            if viewModel.selectedItems.isEmpty {
+                emptyDropState
+            } else {
+                selectedItemsCard
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(isDropTargeted ? Color.accentColor.opacity(0.08) : Color(nsColor: .controlBackgroundColor).opacity(0.6))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(
+                    isDropTargeted ? Color.accentColor : Color(nsColor: .separatorColor),
+                    style: StrokeStyle(lineWidth: isDropTargeted ? 2 : 1, dash: viewModel.selectedItems.isEmpty ? [6, 4] : [])
+                )
+        )
+        .animation(.easeInOut(duration: 0.15), value: isDropTargeted)
+    }
+
+    private var emptyDropState: some View {
+        VStack(spacing: 12) {
+            Image(systemName: viewModel.mode == .compress ? "archivebox" : "shippingbox.and.arrow.backward")
+                .font(.system(size: 38, weight: .light))
+                .foregroundStyle(isDropTargeted ? Color.accentColor : .secondary)
+
+            VStack(spacing: 4) {
+                Text(viewModel.mode == .compress ? "Drop Files or Folders to Compress" : "Drop Archives to Extract")
+                    .font(.headline)
+                Text("Supports ZIP, 7Z, RAR, TAR, GZ, XZ, ZST, ISO, DMG, and more")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
+
+            Button("Choose Files…") {
+                viewModel.openFilePanel()
+            }
+            .controlSize(.regular)
+            .padding(.top, 4)
+        }
+        .padding(.vertical, 36)
+        .padding(.horizontal, 20)
+        .frame(maxWidth: .infinity, minHeight: 200)
+    }
+
+    private var selectedItemsCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text(selectionSummaryTitle)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.secondary)
+
+                Spacer()
+
+                if viewModel.mode == .decompress, let inspection = viewModel.inspection, !inspection.entries.isEmpty {
+                    Button {
+                        showContentsSheet = true
+                    } label: {
+                        Label("Contents", systemImage: "list.bullet.indent")
+                            .font(.caption)
+                    }
+                    .buttonStyle(.link)
+                }
+
+                Button("Clear") {
+                    viewModel.clearSelection()
+                }
+                .buttonStyle(.link)
+                .font(.caption)
+                .disabled(viewModel.isProcessing)
+            }
+
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 6) {
+                    ForEach(viewModel.selectedItems, id: \.self) { url in
+                        HStack(spacing: 8) {
+                            Image(nsImage: NSWorkspace.shared.icon(forFile: url.path))
+                                .resizable()
+                                .frame(width: 20, height: 20)
+
+                            Text(url.lastPathComponent)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+
+                            Spacer()
+
+                            if let sizeText = formattedItemSize(url) {
+                                Text(sizeText)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .monospacedDigit()
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
+            }
+            .frame(maxHeight: 130)
+
+            if viewModel.mode == .decompress {
+                archiveMetadataBar
+            }
+        }
+        .padding(12)
+    }
+
+    @ViewBuilder
+    private var archiveMetadataBar: some View {
+        if viewModel.isInspecting {
+            HStack(spacing: 6) {
+                ProgressView()
+                    .controlSize(.small)
+                Text("Inspecting archive…")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        } else if let info = viewModel.inspection {
+            HStack(spacing: 8) {
+                Label(info.formatName, systemImage: "doc.zipper")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                if info.entryCount > 0 {
+                    Text("• \(info.entryCount) items")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                if info.totalUncompressedSize > 0 {
+                    Text("• \(Self.byteFormatter.string(fromByteCount: info.totalUncompressedSize))")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                if info.isEncrypted {
+                    Label("Encrypted", systemImage: "lock.fill")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.orange)
+                }
+            }
+        }
+    }
+
+    // MARK: - Options Card
+
+    private var optionsCard: some View {
+        GroupBox {
+            if viewModel.mode == .compress {
+                compressOptionsView
+            } else {
+                decompressOptionsView
+            }
+        }
+    }
+
+    private var compressOptionsView: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Format")
+                    .frame(width: 90, alignment: .leading)
+                Picker("Format", selection: $viewModel.compressFormat) {
+                    ForEach(CompressionFormat.allCases) { fmt in
+                        let supported = viewModel.tools.isCompressionSupported(for: fmt)
+                        Text(supported ? "\(fmt.rawValue) — \(fmt.subtitle)" : "\(fmt.rawValue) (CLI missing)")
+                            .tag(fmt)
+                    }
+                }
+                .labelsHidden()
+            }
+
+            if let missingNote = viewModel.tools.missingRequirementNote(for: viewModel.compressFormat) {
+                Label(missingNote, systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            }
+
+            if viewModel.compressFormat.supportsCompressionLevel {
+                HStack {
+                    Text("Level")
+                        .frame(width: 90, alignment: .leading)
+                    Picker("Level", selection: $viewModel.compressionLevel) {
+                        ForEach(CompressionLevel.allCases) { level in
+                            Text(level.rawValue).tag(level)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                }
+            }
+
+            if viewModel.compressFormat.supportsPassword {
+                VStack(alignment: .leading, spacing: 8) {
+                    Toggle("Encrypt with password", isOn: $viewModel.usePassword)
+
+                    if viewModel.usePassword {
+                        HStack {
+                            Group {
+                                if showPassword {
+                                    TextField("Password", text: $viewModel.password)
+                                } else {
+                                    SecureField("Password", text: $viewModel.password)
+                                }
+                            }
+                            .textFieldStyle(.roundedBorder)
+
+                            Button {
+                                showPassword.toggle()
+                            } label: {
+                                Image(systemName: showPassword ? "eye.slash" : "eye")
+                            }
+                            .buttonStyle(.borderless)
+                            .help(showPassword ? "Hide password" : "Show password")
+                        }
+                    }
+                }
+            }
+
+            Toggle("Exclude macOS metadata (.DS_Store, resource forks)", isOn: $viewModel.excludeMacMetadata)
+                .font(.subheadline)
+        }
+        .padding(4)
+    }
+
+    private var decompressOptionsView: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Destination")
+                    .frame(width: 90, alignment: .leading)
+
+                if let custom = viewModel.customDestinationURL {
+                    Text(custom.lastPathComponent)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer()
+                    Button("Same Folder") {
+                        viewModel.customDestinationURL = nil
+                    }
+                    .controlSize(.small)
+                } else {
+                    Text("Same Folder as Archive")
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                }
+
+                Button("Choose…") {
+                    viewModel.chooseDestinationFolder()
+                }
+                .controlSize(.small)
+            }
+
+            HStack {
+                Text("If File Exists")
+                    .frame(width: 90, alignment: .leading)
+                Picker("If File Exists", selection: $viewModel.conflictPolicy) {
+                    ForEach(ConflictPolicy.allCases) { policy in
+                        Text(policy.rawValue).tag(policy)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+            }
+
+            HStack {
+                Text("Password")
+                    .frame(width: 90, alignment: .leading)
+                SecureField("Optional (prompted automatically if needed)", text: $viewModel.password)
+                    .textFieldStyle(.roundedBorder)
+            }
+        }
+        .padding(4)
+    }
+
+    // MARK: - Footer
+
+    private var statusFooter: some View {
+        VStack(spacing: 10) {
+            if let error = viewModel.errorMessage {
+                HStack(spacing: 8) {
+                    Image(systemName: "xmark.octagon.fill")
+                        .foregroundStyle(.red)
+                    Text(error)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                        .textSelection(.enabled)
+                    Spacer()
+                }
+                .padding(8)
+                .background(Color.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+            } else if let status = viewModel.statusMessage {
+                HStack(spacing: 8) {
+                    if viewModel.isProcessing {
+                        ProgressView()
+                            .controlSize(.small)
+                    } else if viewModel.lastOutputURL != nil {
+                        Image(systemName: "checkmark.circle.fill")
+                            .foregroundStyle(.green)
+                    }
+                    Text(status)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    if let outputURL = viewModel.lastOutputURL, !viewModel.isProcessing {
+                        Button("Reveal in Finder") {
+                            NSWorkspace.shared.activateFileViewerSelecting([outputURL])
+                        }
+                        .controlSize(.small)
+                    }
+                }
+            }
+
+            HStack {
+                Spacer()
+                if viewModel.isProcessing {
+                    Button("Cancel", role: .cancel) {
+                        viewModel.cancelCurrentOperation()
+                    }
+                } else {
+                    Button(viewModel.mode == .compress ? "Compress…" : "Extract") {
+                        viewModel.performPrimaryAction()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                    .disabled(!canRunPrimaryAction)
+                    .keyboardShortcut(.return, modifiers: .command)
+                }
+            }
+        }
+    }
+
+    private var canRunPrimaryAction: Bool {
+        guard !viewModel.selectedItems.isEmpty, !viewModel.isProcessing else { return false }
+        if viewModel.mode == .compress {
+            guard viewModel.tools.isCompressionSupported(for: viewModel.compressFormat) else { return false }
+            if viewModel.usePassword && viewModel.password.isEmpty { return false }
+        }
+        return true
+    }
+
+    private var selectionSummaryTitle: String {
+        let count = viewModel.selectedItems.count
+        return count == 1 ? "1 item selected" : "\(count) items selected"
+    }
+
+    private func formattedItemSize(_ url: URL) -> String? {
+        guard let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .fileSizeKey]),
+              values.isDirectory != true,
+              let size = values.fileSize else {
+            return nil
+        }
+        return Self.byteFormatter.string(fromByteCount: Int64(size))
+    }
+
+    private func handleDrop(_ providers: [NSItemProvider]) -> Bool {
+        let fileProviders = providers.filter { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }
+        guard !fileProviders.isEmpty else { return false }
+
+        Task { @MainActor in
+            var droppedURLs: [URL] = []
+            for provider in fileProviders {
+                if let url = await loadFileURL(from: provider) {
+                    droppedURLs.append(url)
+                }
+            }
+            if !droppedURLs.isEmpty {
+                viewModel.handleIncomingURLs(droppedURLs)
+            }
+        }
+        return true
+    }
+
+    private func loadFileURL(from provider: NSItemProvider) async -> URL? {
+        await withCheckedContinuation { continuation in
+            provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                if let data = item as? Data, let url = URL(dataRepresentation: data, relativeTo: nil) {
+                    continuation.resume(returning: url)
+                } else if let url = item as? URL {
+                    continuation.resume(returning: url)
+                } else {
+                    continuation.resume(returning: nil)
+                }
+            }
+        }
+    }
+}
+
+private struct PasswordPromptSheet: View {
+    let request: PasswordPromptRequest
+    let onSubmit: (String) -> Void
+    let onCancel: () -> Void
+
+    @State private var enteredPassword = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 10) {
+                Image(systemName: "lock.shield")
+                    .font(.title2)
+                    .foregroundStyle(Color.accentColor)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Password Required")
+                        .font(.headline)
+                    Text(request.archiveURL.lastPathComponent)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+
+            if request.isRetry {
+                Text("Incorrect password. Please try again.")
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
+
+            SecureField("Enter archive password", text: $enteredPassword)
+                .textFieldStyle(.roundedBorder)
+
+            HStack {
+                Spacer()
+                Button("Cancel", role: .cancel) {
+                    onCancel()
+                }
+                Button("Extract") {
+                    onSubmit(enteredPassword)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(enteredPassword.isEmpty)
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(20)
+        .frame(width: 360)
+    }
+}
+
+private struct ArchiveContentsSheet: View {
+    let archiveName: String
+    let inspection: ArchiveInspection
+    @Environment(\.dismiss) private var dismiss
+
+    private static let byteFormatter: ByteCountFormatter = {
+        let formatter = ByteCountFormatter()
+        formatter.countStyle = .file
+        return formatter
+    }()
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(archiveName)
+                        .font(.headline)
+                    Text("\(inspection.formatName) • \(inspection.entryCount) entries")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("Done") { dismiss() }
+                    .keyboardShortcut(.defaultAction)
+            }
+
+            List(inspection.entries) { entry in
+                HStack(spacing: 8) {
+                    Image(systemName: entry.isDirectory ? "folder" : "doc")
+                        .foregroundStyle(.secondary)
+                    Text(entry.path)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer()
+                    if entry.isEncrypted {
+                        Image(systemName: "lock.fill")
+                            .font(.caption2)
+                            .foregroundStyle(.orange)
+                    }
+                    if let size = entry.size, !entry.isDirectory {
+                        Text(Self.byteFormatter.string(fromByteCount: size))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
+                }
+            }
+            .listStyle(.inset)
+        }
+        .padding(16)
+        .frame(width: 520, height: 380)
+    }
+}

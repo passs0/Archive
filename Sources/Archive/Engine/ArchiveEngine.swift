@@ -1,0 +1,708 @@
+import Foundation
+
+public enum ArchiveError: LocalizedError, Sendable, Equatable {
+    case toolMissing(String)
+    case invalidInput(String)
+    case passwordRequired
+    case wrongPassword
+    case unsupportedPasswordFormat(CompressionFormat)
+    case commandFailed(tool: String, code: Int32, details: String)
+    case cancelled
+
+    public var errorDescription: String? {
+        switch self {
+        case .toolMissing(let message):
+            return message
+        case .invalidInput(let message):
+            return message
+        case .passwordRequired:
+            return "This archive is encrypted and requires a password."
+        case .wrongPassword:
+            return "The password provided is incorrect."
+        case .unsupportedPasswordFormat(let format):
+            return "\(format.rawValue) does not support password encryption. Use ZIP, 7Z, or DMG."
+        case .commandFailed(let tool, let code, let details):
+            let trimmed = details.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty {
+                return "\(tool) exited with status \(code)."
+            }
+            return "\(tool) failed (\(code)): \(trimmed)"
+        case .cancelled:
+            return "Operation was cancelled."
+        }
+    }
+}
+
+public struct ProcessOutput: Sendable {
+    public let exitCode: Int32
+    public let stdout: Data
+    public let stderr: Data
+
+    public var stdoutString: String {
+        String(data: stdout, encoding: .utf8) ?? ""
+    }
+
+    public var stderrString: String {
+        String(data: stderr, encoding: .utf8) ?? ""
+    }
+}
+
+public actor ArchiveEngine {
+    public let tools: ToolInventory
+
+    public init(tools: ToolInventory = ToolLocator.discover()) {
+        self.tools = tools
+    }
+
+    // MARK: - Inspection
+
+    public func inspect(archiveURL: URL, password: String? = nil) async throws -> ArchiveInspection {
+        guard FileManager.default.fileExists(atPath: archiveURL.path) else {
+            throw ArchiveError.invalidInput("File not found: \(archiveURL.lastPathComponent)")
+        }
+
+        if let lsar = tools.lsar {
+            return try await inspectWithLsar(lsar: lsar, archiveURL: archiveURL, password: password)
+        }
+
+        if archiveURL.pathExtension.lowercased() == "zip", let unzip = tools.unzip {
+            return try await inspectWithUnzip(unzip: unzip, archiveURL: archiveURL)
+        }
+
+        throw ArchiveError.toolMissing("lsar is not installed. Install with: brew install unar")
+    }
+
+    private func inspectWithLsar(lsar: URL, archiveURL: URL, password: String?) async throws -> ArchiveInspection {
+        var args = ["-json"]
+        if let password, !password.isEmpty {
+            args.append(contentsOf: ["-password", password])
+        }
+        args.append(archiveURL.path)
+
+        let result = try await runProcess(executable: lsar, arguments: args)
+        let combined = (result.stdoutString + "\n" + result.stderrString).lowercased()
+
+        if result.exitCode != 0 {
+            if isPasswordError(combined) {
+                throw (password?.isEmpty == false) ? ArchiveError.wrongPassword : ArchiveError.passwordRequired
+            }
+            throw ArchiveError.commandFailed(
+                tool: "lsar",
+                code: result.exitCode,
+                details: result.stderrString.isEmpty ? result.stdoutString : result.stderrString
+            )
+        }
+
+        guard let json = try? JSONSerialization.jsonObject(with: result.stdout) as? [String: Any] else {
+            return ArchiveInspection(
+                formatName: archiveURL.pathExtension.uppercased(),
+                isEncrypted: false,
+                entryCount: 0,
+                totalUncompressedSize: 0,
+                entries: []
+            )
+        }
+
+        let formatName = (json["lsarFormatName"] as? String) ?? archiveURL.pathExtension.uppercased()
+        let rawContents = (json["lsarContents"] as? [[String: Any]]) ?? []
+
+        var entries: [ArchiveEntry] = []
+        entries.reserveCapacity(rawContents.count)
+        var totalSize: Int64 = 0
+        var anyEncrypted = false
+
+        for item in rawContents {
+            let path = (item["XADFileName"] as? String) ?? ""
+            let size = (item["XADFileSize"] as? NSNumber)?.int64Value
+            let isDir = (item["XADIsDirectory"] as? Bool) ?? false
+            let isEnc = (item["XADIsEncrypted"] as? Bool) ?? false
+            if isEnc { anyEncrypted = true }
+            if let size, !isDir {
+                totalSize += size
+            }
+            if !path.isEmpty {
+                entries.append(ArchiveEntry(path: path, size: size, isDirectory: isDir, isEncrypted: isEnc))
+            }
+        }
+
+        return ArchiveInspection(
+            formatName: formatName,
+            isEncrypted: anyEncrypted,
+            entryCount: entries.count,
+            totalUncompressedSize: totalSize,
+            entries: entries
+        )
+    }
+
+    private func inspectWithUnzip(unzip: URL, archiveURL: URL) async throws -> ArchiveInspection {
+        let result = try await runProcess(executable: unzip, arguments: ["-l", archiveURL.path])
+        guard result.exitCode == 0 else {
+            throw ArchiveError.commandFailed(tool: "unzip", code: result.exitCode, details: result.stderrString)
+        }
+        return ArchiveInspection(
+            formatName: "Zip",
+            isEncrypted: false,
+            entryCount: 0,
+            totalUncompressedSize: 0,
+            entries: []
+        )
+    }
+
+    // MARK: - Decompression
+
+    public func decompress(
+        archiveURL: URL,
+        destinationDirectory: URL? = nil,
+        password: String? = nil,
+        options: DecompressOptions = DecompressOptions()
+    ) async throws -> URL {
+        guard FileManager.default.fileExists(atPath: archiveURL.path) else {
+            throw ArchiveError.invalidInput("Archive not found: \(archiveURL.lastPathComponent)")
+        }
+
+        let targetDir = destinationDirectory ?? archiveURL.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: targetDir, withIntermediateDirectories: true)
+
+        let lowerName = archiveURL.lastPathComponent.lowercased()
+        if (lowerName.hasSuffix(".tar.zst") || lowerName.hasSuffix(".tzst")),
+           let tar = tools.tar {
+            var env = ProcessInfo.processInfo.environment
+            env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:" + (env["PATH"] ?? "/usr/bin:/bin")
+            let res = try await runProcess(
+                executable: tar,
+                arguments: ["--zstd", "-xf", archiveURL.path, "-C", targetDir.path],
+                environment: env
+            )
+            if res.exitCode != 0 {
+                throw ArchiveError.commandFailed(tool: "tar", code: res.exitCode, details: res.stderrString)
+            }
+            return targetDir
+        }
+
+        if lowerName.hasSuffix(".zst"), let zstd = tools.zstd {
+            let outName = ArchiveFileDetector.strippedArchiveName(for: archiveURL)
+            let outFile = targetDir.appendingPathComponent(outName)
+            let res = try await runProcess(
+                executable: zstd,
+                arguments: ["-d", "-f", archiveURL.path, "-o", outFile.path]
+            )
+            if res.exitCode != 0 {
+                throw ArchiveError.commandFailed(tool: "zstd", code: res.exitCode, details: res.stderrString)
+            }
+            return targetDir
+        }
+
+        if let unar = tools.unar {
+            try await decompressWithUnar(
+                unar: unar,
+                archiveURL: archiveURL,
+                targetDir: targetDir,
+                password: password,
+                options: options
+            )
+            return targetDir
+        }
+
+        let ext = archiveURL.pathExtension.lowercased()
+        if ext == "zip", let unzip = tools.unzip {
+            var args: [String] = []
+            switch options.conflictPolicy {
+            case .overwrite: args.append("-o")
+            case .skip: args.append("-n")
+            case .rename: break
+            }
+            if let password, !password.isEmpty {
+                args.append(contentsOf: ["-P", password])
+            }
+            args.append(contentsOf: [archiveURL.path, "-d", targetDir.path])
+            let res = try await runProcess(executable: unzip, arguments: args)
+            if res.exitCode != 0 {
+                let msg = (res.stderrString + "\n" + res.stdoutString).lowercased()
+                if isPasswordError(msg) {
+                    throw (password?.isEmpty == false) ? ArchiveError.wrongPassword : ArchiveError.passwordRequired
+                }
+                throw ArchiveError.commandFailed(tool: "unzip", code: res.exitCode, details: res.stderrString)
+            }
+            return targetDir
+        }
+
+        throw ArchiveError.toolMissing("unar is not installed. Install with: brew install unar")
+    }
+
+    private func decompressWithUnar(
+        unar: URL,
+        archiveURL: URL,
+        targetDir: URL,
+        password: String?,
+        options: DecompressOptions
+    ) async throws {
+        var args = ["-o", targetDir.path]
+
+        switch options.conflictPolicy {
+        case .overwrite:
+            args.append("-f")
+        case .rename:
+            args.append("-r")
+        case .skip:
+            args.append("-s")
+        }
+
+        if !options.createSubfolderWhenMultiple {
+            args.append("-D")
+        }
+
+        if let password, !password.isEmpty {
+            args.append(contentsOf: ["-password", password])
+        } else {
+            // Ensure unar never blocks waiting for interactive stdin password input.
+            args.append(contentsOf: ["-password", ""])
+        }
+
+        args.append(archiveURL.path)
+
+        let result = try await runProcess(executable: unar, arguments: args)
+        let combined = (result.stdoutString + "\n" + result.stderrString).lowercased()
+
+        if result.exitCode != 0 {
+            if isPasswordError(combined) {
+                throw (password?.isEmpty == false) ? ArchiveError.wrongPassword : ArchiveError.passwordRequired
+            }
+            let details = result.stderrString.isEmpty ? result.stdoutString : result.stderrString
+            throw ArchiveError.commandFailed(tool: "unar", code: result.exitCode, details: details)
+        }
+    }
+
+    // MARK: - Compression
+
+    public func compress(
+        inputs: [URL],
+        outputURL: URL,
+        options: CompressOptions = CompressOptions()
+    ) async throws -> URL {
+        guard !inputs.isEmpty else {
+            throw ArchiveError.invalidInput("Select at least one file or folder to compress.")
+        }
+
+        let cleanPassword = (options.password?.isEmpty == false) ? options.password : nil
+        if cleanPassword != nil && !options.format.supportsPassword {
+            throw ArchiveError.unsupportedPasswordFormat(options.format)
+        }
+
+        guard tools.isCompressionSupported(for: options.format) else {
+            let note = tools.missingRequirementNote(for: options.format) ?? "Required CLI tool is not installed."
+            throw ArchiveError.toolMissing(note)
+        }
+
+        let fm = FileManager.default
+        if fm.fileExists(atPath: outputURL.path) {
+            try fm.removeItem(at: outputURL)
+        }
+
+        let staging = try prepareWorkingDirectory(for: inputs)
+        defer {
+            if let tempDir = staging.temporaryDirectory {
+                try? fm.removeItem(at: tempDir)
+            }
+        }
+
+        var env = ProcessInfo.processInfo.environment
+        if options.excludeMacMetadata {
+            env["COPYFILE_DISABLE"] = "1"
+        }
+
+        switch options.format {
+        case .zip:
+            try await compressZip(
+                workingDir: staging.workingDirectory,
+                relativeNames: staging.relativeNames,
+                outputURL: outputURL,
+                level: options.level,
+                password: cleanPassword,
+                excludeMacMetadata: options.excludeMacMetadata
+            )
+
+        case .sevenZ:
+            try await compressSevenZ(
+                workingDir: staging.workingDirectory,
+                relativeNames: staging.relativeNames,
+                outputURL: outputURL,
+                level: options.level,
+                password: cleanPassword,
+                excludeMacMetadata: options.excludeMacMetadata
+            )
+
+        case .tar, .tarGz, .tarBz2, .tarXz, .tarZst:
+            try await compressTar(
+                format: options.format,
+                workingDir: staging.workingDirectory,
+                relativeNames: staging.relativeNames,
+                outputURL: outputURL,
+                level: options.level,
+                excludeMacMetadata: options.excludeMacMetadata,
+                environment: env
+            )
+
+        case .cpgz:
+            try await compressCpgz(
+                inputs: inputs,
+                workingDir: staging.workingDirectory,
+                relativeNames: staging.relativeNames,
+                outputURL: outputURL,
+                excludeMacMetadata: options.excludeMacMetadata,
+                environment: env
+            )
+
+        case .dmg:
+            try await compressDmg(
+                inputs: inputs,
+                outputURL: outputURL,
+                password: cleanPassword
+            )
+        }
+
+        return outputURL
+    }
+
+    private func compressZip(
+        workingDir: URL,
+        relativeNames: [String],
+        outputURL: URL,
+        level: CompressionLevel,
+        password: String?,
+        excludeMacMetadata: Bool
+    ) async throws {
+        if let zip = tools.zip {
+            var args = ["-r", "-q", "-\(level.numericLevel)"]
+            if let password {
+                args.append(contentsOf: ["-P", password])
+            }
+            args.append(outputURL.path)
+            args.append(contentsOf: relativeNames)
+            if excludeMacMetadata {
+                args.append(contentsOf: ["-x", "*.DS_Store", "*/.DS_Store", "__MACOSX/*"])
+            }
+
+            let res = try await runProcess(executable: zip, arguments: args, currentDirectory: workingDir)
+            if res.exitCode != 0 {
+                throw ArchiveError.commandFailed(tool: "zip", code: res.exitCode, details: res.stderrString)
+            }
+            return
+        }
+
+        if let sevenZip = tools.sevenZip {
+            var args = ["a", "-tzip", "-mx=\(level.numericLevel)"]
+            if let password {
+                args.append("-p\(password)")
+                args.append("-mem=AES256")
+            }
+            if excludeMacMetadata {
+                args.append(contentsOf: ["-xr!*.DS_Store", "-xr!__MACOSX"])
+            }
+            args.append(outputURL.path)
+            args.append(contentsOf: relativeNames)
+            let res = try await runProcess(executable: sevenZip, arguments: args, currentDirectory: workingDir)
+            if res.exitCode != 0 {
+                throw ArchiveError.commandFailed(tool: sevenZip.lastPathComponent, code: res.exitCode, details: res.stderrString)
+            }
+            return
+        }
+
+        throw ArchiveError.toolMissing("zip is not installed.")
+    }
+
+    private func compressSevenZ(
+        workingDir: URL,
+        relativeNames: [String],
+        outputURL: URL,
+        level: CompressionLevel,
+        password: String?,
+        excludeMacMetadata: Bool
+    ) async throws {
+        guard let sevenZip = tools.sevenZip else {
+            throw ArchiveError.toolMissing("7zz/7z is not installed. Install with: brew install sevenzip")
+        }
+
+        var args = ["a", "-t7z", "-mx=\(level.numericLevel)"]
+        if let password {
+            args.append("-p\(password)")
+            args.append("-mhe=on")
+        }
+        if excludeMacMetadata {
+            args.append(contentsOf: ["-xr!*.DS_Store", "-xr!__MACOSX"])
+        }
+        args.append(outputURL.path)
+        args.append(contentsOf: relativeNames)
+
+        let res = try await runProcess(executable: sevenZip, arguments: args, currentDirectory: workingDir)
+        if res.exitCode != 0 {
+            throw ArchiveError.commandFailed(tool: sevenZip.lastPathComponent, code: res.exitCode, details: res.stderrString)
+        }
+    }
+
+    private func compressTar(
+        format: CompressionFormat,
+        workingDir: URL,
+        relativeNames: [String],
+        outputURL: URL,
+        level: CompressionLevel,
+        excludeMacMetadata: Bool,
+        environment: [String: String]
+    ) async throws {
+        guard let tar = tools.tar else {
+            throw ArchiveError.toolMissing("tar is not installed.")
+        }
+
+        var env = environment
+        let clampedLevel = max(1, min(9, level.numericLevel == 0 ? 1 : level.numericLevel))
+        var args: [String] = []
+
+        if excludeMacMetadata {
+            args.append(contentsOf: ["--exclude=.DS_Store", "--exclude=._*"])
+        }
+
+        switch format {
+        case .tar:
+            args.append(contentsOf: ["-cf", outputURL.path])
+        case .tarGz:
+            env["GZIP"] = "-\(clampedLevel)"
+            args.append(contentsOf: ["-czf", outputURL.path])
+        case .tarBz2:
+            env["BZIP2"] = "-\(clampedLevel)"
+            args.append(contentsOf: ["-cjf", outputURL.path])
+        case .tarXz:
+            guard tools.xz != nil else {
+                throw ArchiveError.toolMissing("xz is not installed. Install with: brew install xz")
+            }
+            env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:" + (env["PATH"] ?? "/usr/bin:/bin")
+            env["XZ_OPT"] = "-\(clampedLevel)"
+            args.append(contentsOf: ["--xz", "-cf", outputURL.path])
+        case .tarZst:
+            guard tools.zstd != nil else {
+                throw ArchiveError.toolMissing("zstd is not installed. Install with: brew install zstd")
+            }
+            env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:" + (env["PATH"] ?? "/usr/bin:/bin")
+            env["ZSTD_CLEVEL"] = "\(clampedLevel)"
+            args.append(contentsOf: ["--zstd", "-cf", outputURL.path])
+        default:
+            break
+        }
+
+        // Dereference staging symlinks only if we created a staging directory.
+        if workingDir.path.contains("com.archive.macos.stage-") {
+            args.insert("-h", at: 0)
+        }
+
+        args.append(contentsOf: relativeNames)
+
+        let res = try await runProcess(
+            executable: tar,
+            arguments: args,
+            currentDirectory: workingDir,
+            environment: env
+        )
+        if res.exitCode != 0 {
+            throw ArchiveError.commandFailed(tool: "tar", code: res.exitCode, details: res.stderrString)
+        }
+    }
+
+    private func compressCpgz(
+        inputs: [URL],
+        workingDir: URL,
+        relativeNames: [String],
+        outputURL: URL,
+        excludeMacMetadata: Bool,
+        environment: [String: String]
+    ) async throws {
+        guard let ditto = tools.ditto else {
+            throw ArchiveError.toolMissing("ditto is not installed.")
+        }
+
+        let fm = FileManager.default
+        let tempFolder = fm.temporaryDirectory.appendingPathComponent("com.archive.macos.cpgz-\(UUID().uuidString)")
+        try fm.createDirectory(at: tempFolder, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempFolder) }
+
+        let sourceFolder: URL
+        if inputs.count == 1, (try? inputs[0].resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
+            sourceFolder = inputs[0]
+        } else {
+            for input in inputs {
+                let dest = tempFolder.appendingPathComponent(input.lastPathComponent)
+                try fm.copyItem(at: input, to: dest)
+            }
+            sourceFolder = tempFolder
+        }
+
+        var args = ["-c", "-z"]
+        if excludeMacMetadata {
+            args.append("--norsrc")
+        } else {
+            args.append("--sequesterRsrc")
+        }
+        args.append(contentsOf: [sourceFolder.path, outputURL.path])
+
+        let res = try await runProcess(executable: ditto, arguments: args, environment: environment)
+        if res.exitCode != 0 {
+            throw ArchiveError.commandFailed(tool: "ditto", code: res.exitCode, details: res.stderrString)
+        }
+    }
+
+    private func compressDmg(
+        inputs: [URL],
+        outputURL: URL,
+        password: String?
+    ) async throws {
+        guard let hdiutil = tools.hdiutil else {
+            throw ArchiveError.toolMissing("hdiutil is not installed.")
+        }
+
+        let fm = FileManager.default
+        let tempFolder = fm.temporaryDirectory.appendingPathComponent("com.archive.macos.dmg-\(UUID().uuidString)")
+        try fm.createDirectory(at: tempFolder, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempFolder) }
+
+        let sourceFolder: URL
+        if inputs.count == 1, (try? inputs[0].resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
+            sourceFolder = inputs[0]
+        } else {
+            for input in inputs {
+                let dest = tempFolder.appendingPathComponent(input.lastPathComponent)
+                try fm.copyItem(at: input, to: dest)
+            }
+            sourceFolder = tempFolder
+        }
+
+        let volumeName = outputURL.deletingPathExtension().lastPathComponent
+        var args = [
+            "create",
+            "-volname", volumeName,
+            "-srcfolder", sourceFolder.path,
+            "-ov",
+            "-format", "UDZO"
+        ]
+
+        var stdinData: Data?
+        if let password {
+            args.append(contentsOf: ["-encryption", "AES-256", "-stdinpass"])
+            stdinData = Data((password + "\n").utf8)
+        }
+
+        args.append(outputURL.path)
+
+        let res = try await runProcess(executable: hdiutil, arguments: args, stdinData: stdinData)
+        if res.exitCode != 0 {
+            throw ArchiveError.commandFailed(tool: "hdiutil", code: res.exitCode, details: res.stderrString)
+        }
+    }
+
+    // MARK: - Helpers
+
+    private struct StagingContext {
+        let workingDirectory: URL
+        let relativeNames: [String]
+        let temporaryDirectory: URL?
+    }
+
+    private func prepareWorkingDirectory(for inputs: [URL]) throws -> StagingContext {
+        let standardized = inputs.map { $0.standardizedFileURL }
+        let parents = Set(standardized.map { $0.deletingLastPathComponent().path })
+        if parents.count == 1, let singleParent = standardized.first?.deletingLastPathComponent() {
+            return StagingContext(
+                workingDirectory: singleParent,
+                relativeNames: standardized.map { $0.lastPathComponent },
+                temporaryDirectory: nil
+            )
+        }
+
+        let fm = FileManager.default
+        let stageDir = fm.temporaryDirectory.appendingPathComponent("com.archive.macos.stage-\(UUID().uuidString)")
+        try fm.createDirectory(at: stageDir, withIntermediateDirectories: true)
+
+        var names: [String] = []
+        for input in standardized {
+            var candidateName = input.lastPathComponent
+            var dest = stageDir.appendingPathComponent(candidateName)
+            var counter = 2
+            while fm.fileExists(atPath: dest.path) {
+                candidateName = "\(input.deletingPathExtension().lastPathComponent)-\(counter).\(input.pathExtension)"
+                dest = stageDir.appendingPathComponent(candidateName)
+                counter += 1
+            }
+            try fm.createSymbolicLink(at: dest, withDestinationURL: input)
+            names.append(candidateName)
+        }
+
+        return StagingContext(
+            workingDirectory: stageDir,
+            relativeNames: names,
+            temporaryDirectory: stageDir
+        )
+    }
+
+    private func isPasswordError(_ text: String) -> Bool {
+        text.contains("password")
+            || text.contains("encrypted")
+            || text.contains("passphrase")
+            || text.contains("wrong key")
+    }
+
+    private func runProcess(
+        executable: URL,
+        arguments: [String],
+        currentDirectory: URL? = nil,
+        environment: [String: String]? = nil,
+        stdinData: Data? = nil
+    ) async throws -> ProcessOutput {
+        try Task.checkCancellation()
+
+        let process = Process()
+        process.executableURL = executable
+        process.arguments = arguments
+        if let currentDirectory {
+            process.currentDirectoryURL = currentDirectory
+        }
+        if let environment {
+            process.environment = environment
+        }
+
+        let stdoutPipe = Pipe()
+        let stderrPipe = Pipe()
+        process.standardOutput = stdoutPipe
+        process.standardError = stderrPipe
+
+        let stdinPipe = Pipe()
+        process.standardInput = stdinPipe
+
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                process.terminationHandler = { proc in
+                    let outData = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
+                    let errData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
+                    if proc.terminationReason == .uncaughtSignal && Task.isCancelled {
+                        continuation.resume(throwing: ArchiveError.cancelled)
+                    } else {
+                        continuation.resume(returning: ProcessOutput(
+                            exitCode: proc.terminationStatus,
+                            stdout: outData,
+                            stderr: errData
+                        ))
+                    }
+                }
+
+                do {
+                    try process.run()
+                    if let stdinData {
+                        stdinPipe.fileHandleForWriting.write(stdinData)
+                    }
+                    try? stdinPipe.fileHandleForWriting.close()
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        } onCancel: {
+            if process.isRunning {
+                process.terminate()
+            }
+        }
+    }
+}

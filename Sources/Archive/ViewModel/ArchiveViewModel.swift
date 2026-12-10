@@ -1,0 +1,327 @@
+import AppKit
+import Foundation
+import Observation
+import UniformTypeIdentifiers
+
+public enum OperationMode: String, CaseIterable, Identifiable, Sendable {
+    case compress = "Compress"
+    case decompress = "Decompress"
+
+    public var id: String { rawValue }
+}
+
+public struct PasswordPromptRequest: Identifiable, Sendable {
+    public let id = UUID()
+    public let archiveURL: URL
+    public let isRetry: Bool
+}
+
+@Observable
+@MainActor
+public final class ArchiveViewModel {
+    public var mode: OperationMode = .compress
+    public var selectedItems: [URL] = []
+    public var inspection: ArchiveInspection?
+    public var isInspecting = false
+
+    // Compression options
+    public var compressFormat: CompressionFormat {
+        didSet { UserDefaults.standard.set(compressFormat.rawValue, forKey: "defaultCompressFormat") }
+    }
+    public var compressionLevel: CompressionLevel {
+        didSet { UserDefaults.standard.set(compressionLevel.rawValue, forKey: "defaultCompressionLevel") }
+    }
+    public var usePassword = false
+    public var password = ""
+    public var excludeMacMetadata: Bool {
+        didSet { UserDefaults.standard.set(excludeMacMetadata, forKey: "excludeMacMetadata") }
+    }
+
+    // Decompression options
+    public var conflictPolicy: ConflictPolicy {
+        didSet { UserDefaults.standard.set(conflictPolicy.rawValue, forKey: "conflictPolicy") }
+    }
+    public var createSubfolderWhenMultiple: Bool {
+        didSet { UserDefaults.standard.set(createSubfolderWhenMultiple, forKey: "createSubfolderWhenMultiple") }
+    }
+    public var customDestinationURL: URL?
+
+    // Shared preferences
+    public var revealInFinder: Bool {
+        didSet { UserDefaults.standard.set(revealInFinder, forKey: "revealInFinder") }
+    }
+    public var autoExtractOnOpen: Bool {
+        didSet { UserDefaults.standard.set(autoExtractOnOpen, forKey: "autoExtractOnOpen") }
+    }
+
+    // Execution state
+    public var isProcessing = false
+    public var statusMessage: String?
+    public var errorMessage: String?
+    public var lastOutputURL: URL?
+    public var passwordPromptRequest: PasswordPromptRequest?
+
+    public let tools: ToolInventory
+    private let engine: ArchiveEngine
+    private var currentTask: Task<Void, Never>?
+
+    public init(tools: ToolInventory = ToolLocator.discover()) {
+        self.tools = tools
+        self.engine = ArchiveEngine(tools: tools)
+
+        let defaults = UserDefaults.standard
+        if let rawFmt = defaults.string(forKey: "defaultCompressFormat"),
+           let fmt = CompressionFormat(rawValue: rawFmt) {
+            self.compressFormat = fmt
+        } else {
+            self.compressFormat = .zip
+        }
+
+        if let rawLvl = defaults.string(forKey: "defaultCompressionLevel"),
+           let lvl = CompressionLevel(rawValue: rawLvl) {
+            self.compressionLevel = lvl
+        } else {
+            self.compressionLevel = .normal
+        }
+
+        self.excludeMacMetadata = defaults.object(forKey: "excludeMacMetadata") as? Bool ?? true
+
+        if let rawPol = defaults.string(forKey: "conflictPolicy"),
+           let pol = ConflictPolicy(rawValue: rawPol) {
+            self.conflictPolicy = pol
+        } else {
+            self.conflictPolicy = .rename
+        }
+
+        self.createSubfolderWhenMultiple = defaults.object(forKey: "createSubfolderWhenMultiple") as? Bool ?? true
+        self.revealInFinder = defaults.object(forKey: "revealInFinder") as? Bool ?? true
+        self.autoExtractOnOpen = defaults.object(forKey: "autoExtractOnOpen") as? Bool ?? false
+    }
+
+    public func handleIncomingURLs(_ urls: [URL], openedFromFinder: Bool = false) {
+        let valid = urls.filter { FileManager.default.fileExists(atPath: $0.path) }
+        guard !valid.isEmpty else { return }
+
+        errorMessage = nil
+        statusMessage = nil
+        lastOutputURL = nil
+        selectedItems = valid
+
+        let allArchives = valid.allSatisfy { ArchiveFileDetector.isArchive($0) }
+        mode = allArchives ? .decompress : .compress
+
+        if allArchives, valid.count == 1 {
+            inspectArchive(valid[0])
+            if openedFromFinder && autoExtractOnOpen {
+                performDecompression()
+            }
+        } else {
+            inspection = nil
+        }
+    }
+
+    public func clearSelection() {
+        selectedItems = []
+        inspection = nil
+        errorMessage = nil
+        statusMessage = nil
+        lastOutputURL = nil
+        password = ""
+        usePassword = false
+    }
+
+    public func openFilePanel() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = true
+        panel.message = "Select files or folders to compress, or an archive to extract."
+        if panel.runModal() == .OK {
+            handleIncomingURLs(panel.urls)
+        }
+    }
+
+    public func chooseDestinationFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.message = "Choose destination folder for extracted files."
+        if panel.runModal() == .OK, let url = panel.url {
+            customDestinationURL = url
+        }
+    }
+
+    public func cancelCurrentOperation() {
+        currentTask?.cancel()
+        currentTask = nil
+        isProcessing = false
+        statusMessage = "Cancelled."
+    }
+
+    public func inspectArchive(_ url: URL, password: String? = nil) {
+        isInspecting = true
+        Task {
+            do {
+                let info = try await engine.inspect(archiveURL: url, password: password)
+                self.inspection = info
+            } catch ArchiveError.passwordRequired, ArchiveError.wrongPassword {
+                self.inspection = ArchiveInspection(
+                    formatName: url.pathExtension.uppercased(),
+                    isEncrypted: true,
+                    entryCount: 0,
+                    totalUncompressedSize: 0,
+                    entries: []
+                )
+            } catch {
+                self.inspection = nil
+            }
+            self.isInspecting = false
+        }
+    }
+
+    public func performPrimaryAction() {
+        switch mode {
+        case .compress:
+            performCompression()
+        case .decompress:
+            performDecompression()
+        }
+    }
+
+    public func performCompression() {
+        guard !selectedItems.isEmpty, !isProcessing else { return }
+
+        if usePassword && !compressFormat.supportsPassword {
+            errorMessage = ArchiveError.unsupportedPasswordFormat(compressFormat).localizedDescription
+            return
+        }
+
+        let savePanel = NSSavePanel()
+        savePanel.canCreateDirectories = true
+        savePanel.nameFieldStringValue = suggestedArchiveFilename()
+        if let firstParent = selectedItems.first?.deletingLastPathComponent() {
+            savePanel.directoryURL = firstParent
+        }
+        savePanel.message = "Choose where to save the \(compressFormat.rawValue) archive."
+
+        guard savePanel.runModal() == .OK, var outputURL = savePanel.url else {
+            return
+        }
+
+        let expectedExt = compressFormat.fileExtension
+        if !outputURL.lastPathComponent.lowercased().hasSuffix(".\(expectedExt)") {
+            outputURL = outputURL.appendingPathExtension(expectedExt)
+        }
+
+        let items = selectedItems
+        let options = CompressOptions(
+            format: compressFormat,
+            level: compressionLevel,
+            password: usePassword ? password : nil,
+            excludeMacMetadata: excludeMacMetadata,
+            deleteSourceAfterCompression: false
+        )
+
+        isProcessing = true
+        errorMessage = nil
+        statusMessage = "Compressing \(items.count == 1 ? items[0].lastPathComponent : "\(items.count) items")…"
+        lastOutputURL = nil
+
+        currentTask = Task {
+            do {
+                let resultURL = try await engine.compress(inputs: items, outputURL: outputURL, options: options)
+                self.isProcessing = false
+                self.lastOutputURL = resultURL
+                self.statusMessage = "Created \(resultURL.lastPathComponent)"
+                if self.revealInFinder {
+                    NSWorkspace.shared.activateFileViewerSelecting([resultURL])
+                }
+            } catch is CancellationError, ArchiveError.cancelled {
+                self.isProcessing = false
+                self.statusMessage = "Compression cancelled."
+            } catch {
+                self.isProcessing = false
+                self.errorMessage = error.localizedDescription
+                self.statusMessage = nil
+            }
+        }
+    }
+
+    public func performDecompression(passwordOverride: String? = nil) {
+        let archives = selectedItems.filter { ArchiveFileDetector.isArchive($0) }
+        let targets = archives.isEmpty ? selectedItems : archives
+        guard !targets.isEmpty, !isProcessing else { return }
+
+        let activePassword = passwordOverride ?? (password.isEmpty ? nil : password)
+        let options = DecompressOptions(
+            conflictPolicy: conflictPolicy,
+            createSubfolderWhenMultiple: createSubfolderWhenMultiple,
+            revealInFinder: revealInFinder,
+            deleteArchiveAfterExtraction: false
+        )
+        let destination = customDestinationURL
+
+        isProcessing = true
+        errorMessage = nil
+        lastOutputURL = nil
+        statusMessage = "Extracting \(targets.count == 1 ? targets[0].lastPathComponent : "\(targets.count) archives")…"
+
+        currentTask = Task {
+            var lastDest: URL?
+            for archive in targets {
+                do {
+                    let dest = try await engine.decompress(
+                        archiveURL: archive,
+                        destinationDirectory: destination,
+                        password: activePassword,
+                        options: options
+                    )
+                    lastDest = dest
+                } catch ArchiveError.passwordRequired {
+                    self.isProcessing = false
+                    self.statusMessage = nil
+                    self.passwordPromptRequest = PasswordPromptRequest(archiveURL: archive, isRetry: false)
+                    return
+                } catch ArchiveError.wrongPassword {
+                    self.isProcessing = false
+                    self.statusMessage = nil
+                    self.passwordPromptRequest = PasswordPromptRequest(archiveURL: archive, isRetry: true)
+                    return
+                } catch is CancellationError, ArchiveError.cancelled {
+                    self.isProcessing = false
+                    self.statusMessage = "Extraction cancelled."
+                    return
+                } catch {
+                    self.isProcessing = false
+                    self.errorMessage = error.localizedDescription
+                    self.statusMessage = nil
+                    return
+                }
+            }
+
+            self.isProcessing = false
+            self.lastOutputURL = lastDest
+            self.statusMessage = targets.count == 1
+                ? "Extracted \(targets[0].lastPathComponent)"
+                : "Extracted \(targets.count) archives"
+
+            if self.revealInFinder, let lastDest {
+                NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: lastDest.path)
+            }
+        }
+    }
+
+    private func suggestedArchiveFilename() -> String {
+        let base: String
+        if selectedItems.count == 1 {
+            let item = selectedItems[0]
+            let isDir = (try? item.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+            base = isDir ? item.lastPathComponent : item.deletingPathExtension().lastPathComponent
+        } else {
+            base = "Archive"
+        }
+        return "\(base).\(compressFormat.fileExtension)"
+    }
+}

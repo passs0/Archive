@@ -1,0 +1,105 @@
+import Foundation
+
+public struct ToolInventory: Sendable {
+    public let unar: URL?
+    public let lsar: URL?
+    public let sevenZip: URL?
+    public let zip: URL?
+    public let unzip: URL?
+    public let tar: URL?
+    public let ditto: URL?
+    public let hdiutil: URL?
+    public let gzip: URL?
+    public let bzip2: URL?
+    public let xz: URL?
+    public let zstd: URL?
+
+    public func isCompressionSupported(for format: CompressionFormat) -> Bool {
+        switch format {
+        case .zip:
+            return zip != nil || sevenZip != nil
+        case .sevenZ:
+            return sevenZip != nil
+        case .tar:
+            return tar != nil
+        case .tarGz:
+            return tar != nil
+        case .tarBz2:
+            return tar != nil
+        case .tarXz:
+            return tar != nil && xz != nil
+        case .tarZst:
+            return tar != nil && zstd != nil
+        case .cpgz:
+            return ditto != nil
+        case .dmg:
+            return hdiutil != nil
+        }
+    }
+
+    public func missingRequirementNote(for format: CompressionFormat) -> String? {
+        guard !isCompressionSupported(for: format) else { return nil }
+        switch format {
+        case .sevenZ:
+            return "Requires 7zz/7z (brew install sevenzip)"
+        case .tarXz:
+            return "Requires xz (brew install xz)"
+        case .tarZst:
+            return "Requires zstd (brew install zstd)"
+        case .zip:
+            return "Requires zip"
+        case .tar, .tarGz, .tarBz2:
+            return "Requires tar"
+        case .cpgz:
+            return "Requires ditto"
+        case .dmg:
+            return "Requires hdiutil"
+        }
+    }
+}
+
+public enum ToolLocator {
+    private static let searchDirectories: [String] = [
+        "/opt/homebrew/bin",
+        "/usr/local/bin",
+        "/usr/bin",
+        "/bin",
+        "/usr/sbin"
+    ]
+
+    public static func discover() -> ToolInventory {
+        ToolInventory(
+            unar: findExecutable("unar"),
+            lsar: findExecutable("lsar"),
+            sevenZip: findExecutable("7zz") ?? findExecutable("7z"),
+            zip: findExecutable("zip"),
+            unzip: findExecutable("unzip"),
+            tar: findExecutable("tar"),
+            ditto: findExecutable("ditto"),
+            hdiutil: findExecutable("hdiutil"),
+            gzip: findExecutable("gzip"),
+            bzip2: findExecutable("bzip2"),
+            xz: findExecutable("xz"),
+            zstd: findExecutable("zstd")
+        )
+    }
+
+    public static func findExecutable(_ name: String) -> URL? {
+        let fm = FileManager.default
+        for dir in searchDirectories {
+            let candidate = "\(dir)/\(name)"
+            if fm.isExecutableFile(atPath: candidate) {
+                return URL(fileURLWithPath: candidate)
+            }
+        }
+        if let pathEnv = ProcessInfo.processInfo.environment["PATH"] {
+            for dir in pathEnv.split(separator: ":").map(String.init) {
+                let candidate = "\(dir)/\(name)"
+                if fm.isExecutableFile(atPath: candidate) {
+                    return URL(fileURLWithPath: candidate)
+                }
+            }
+        }
+        return nil
+    }
+}
