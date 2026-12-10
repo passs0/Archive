@@ -668,32 +668,111 @@ public actor ArchiveEngine {
 
     // MARK: - Repair
 
-    public func repairZip(archiveURL: URL, outputURL: URL) async throws -> URL {
-        guard let zip = tools.zip else {
-            throw ArchiveError.toolMissing("zip is not installed.")
-        }
-        guard FileManager.default.fileExists(atPath: archiveURL.path) else {
+    public func repairArchive(
+        archiveURL: URL,
+        outputURL: URL,
+        password: String? = nil
+    ) async throws -> URL {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: archiveURL.path) else {
             throw ArchiveError.invalidInput("Archive not found: \(archiveURL.lastPathComponent)")
         }
 
-        let fm = FileManager.default
         if fm.fileExists(atPath: outputURL.path) {
             try fm.removeItem(at: outputURL)
         }
 
-        // zip -FF scans raw bytes and rebuilds damaged/missing central directories.
-        let res = try await runProcess(
-            executable: zip,
-            arguments: ["-FF", archiveURL.path, "--out", outputURL.path],
-            stdinData: Data("y\n".utf8)
-        )
-
-        if fm.fileExists(atPath: outputURL.path) {
-            return outputURL
+        // 1. For ZIP, try native central-directory reconstruction first (zip -FF).
+        if archiveURL.pathExtension.lowercased() == "zip", let zip = tools.zip {
+            let res = try await runProcess(
+                executable: zip,
+                arguments: ["-FF", archiveURL.path, "--out", outputURL.path],
+                stdinData: Data("y\n".utf8)
+            )
+            if res.exitCode == 0, fm.fileExists(atPath: outputURL.path) {
+                return outputURL
+            }
+            try? fm.removeItem(at: outputURL)
         }
 
-        let details = res.stderrString.isEmpty ? res.stdoutString : res.stderrString
-        throw ArchiveError.commandFailed(tool: "zip", code: res.exitCode, details: details)
+        // 2. For all formats (7Z, RAR, TAR.*, ISO, CAB, EXE, or severely damaged ZIP):
+        // salvage all intact entries into a staging folder and repackage cleanly.
+        let salvageDir = fm.temporaryDirectory.appendingPathComponent("com.archive.macos.repair-\(UUID().uuidString)")
+        try fm.createDirectory(at: salvageDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: salvageDir) }
+
+        if let unar = tools.unar {
+            var args = ["-o", salvageDir.path, "-f"]
+            if let password, !password.isEmpty {
+                args.append(contentsOf: ["-password", password])
+            } else {
+                args.append(contentsOf: ["-password", ""])
+            }
+            args.append(archiveURL.path)
+            _ = try? await runProcess(executable: unar, arguments: args)
+        }
+
+        var recovered = (try? fm.contentsOfDirectory(
+            at: salvageDir,
+            includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles]
+        )) ?? []
+
+        if recovered.isEmpty, let sevenZip = tools.sevenZip {
+            var args = ["x", "-y", "-aoa"]
+            if let password, !password.isEmpty {
+                args.append("-p\(password)")
+            } else {
+                args.append("-p")
+            }
+            args.append("-o\(salvageDir.path)")
+            args.append(archiveURL.path)
+            _ = try? await runProcess(executable: sevenZip, arguments: args)
+
+            recovered = (try? fm.contentsOfDirectory(
+                at: salvageDir,
+                includingPropertiesForKeys: nil,
+                options: [.skipsHiddenFiles]
+            )) ?? []
+        }
+
+        if recovered.isEmpty,
+           archiveURL.lastPathComponent.lowercased().contains(".tar"),
+           let tar = tools.tar {
+            _ = try? await runProcess(
+                executable: tar,
+                arguments: ["-xf", archiveURL.path, "-C", salvageDir.path]
+            )
+            recovered = (try? fm.contentsOfDirectory(
+                at: salvageDir,
+                includingPropertiesForKeys: nil,
+                options: [.skipsHiddenFiles]
+            )) ?? []
+        }
+
+        guard !recovered.isEmpty else {
+            throw ArchiveError.invalidInput("No intact files could be salvaged from \(archiveURL.lastPathComponent).")
+        }
+
+        let targetFormat = inferredCompressionFormat(for: outputURL) ?? .zip
+        return try await compress(
+            inputs: recovered,
+            outputURL: outputURL,
+            options: CompressOptions(format: targetFormat, level: .normal, password: password)
+        )
+    }
+
+    private func inferredCompressionFormat(for url: URL) -> CompressionFormat? {
+        let lower = url.lastPathComponent.lowercased()
+        if lower.hasSuffix(".tar.gz") || lower.hasSuffix(".tgz") { return .tarGz }
+        if lower.hasSuffix(".tar.zst") || lower.hasSuffix(".tzst") { return .tarZst }
+        if lower.hasSuffix(".tar.xz") || lower.hasSuffix(".txz") { return .tarXz }
+        if lower.hasSuffix(".tar.bz2") || lower.hasSuffix(".tbz2") { return .tarBz2 }
+        if lower.hasSuffix(".tar") { return .tar }
+        if lower.hasSuffix(".7z") { return .sevenZ }
+        if lower.hasSuffix(".cpgz") { return .cpgz }
+        if lower.hasSuffix(".dmg") { return .dmg }
+        return .zip
     }
 
     // MARK: - Helpers

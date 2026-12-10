@@ -195,8 +195,7 @@ public final class ArchiveViewModel {
     public var canRepairSelectedArchive: Bool {
         mode == .decompress
             && selectedItems.count == 1
-            && selectedItems[0].pathExtension.lowercased() == "zip"
-            && tools.zip != nil
+            && ArchiveFileDetector.isArchive(selectedItems[0])
             && !isProcessing
     }
 
@@ -206,18 +205,20 @@ public final class ArchiveViewModel {
 
         let savePanel = NSSavePanel()
         savePanel.canCreateDirectories = true
-        let baseName = sourceURL.deletingPathExtension().lastPathComponent
-        savePanel.nameFieldStringValue = "\(baseName)-repaired.zip"
+        let baseName = ArchiveFileDetector.strippedArchiveName(for: sourceURL)
+        let isZip = sourceURL.pathExtension.lowercased() == "zip"
+        let ext = isZip ? "zip" : "zip"
+        savePanel.nameFieldStringValue = "\(baseName)-repaired.\(ext)"
         savePanel.directoryURL = sourceURL.deletingLastPathComponent()
-        savePanel.message = "Save the repaired ZIP archive."
+        savePanel.message = isZip
+            ? "Save the repaired ZIP archive."
+            : "Salvage intact files into a clean repaired archive."
 
-        guard savePanel.runModal() == .OK, var outputURL = savePanel.url else {
+        guard savePanel.runModal() == .OK, let outputURL = savePanel.url else {
             return
         }
-        if outputURL.pathExtension.lowercased() != "zip" {
-            outputURL = outputURL.appendingPathExtension("zip")
-        }
 
+        let activePassword = password.isEmpty ? nil : password
         isProcessing = true
         errorMessage = nil
         lastOutputURL = nil
@@ -225,7 +226,11 @@ public final class ArchiveViewModel {
 
         currentTask = Task {
             do {
-                let resultURL = try await engine.repairZip(archiveURL: sourceURL, outputURL: outputURL)
+                let resultURL = try await engine.repairArchive(
+                    archiveURL: sourceURL,
+                    outputURL: outputURL,
+                    password: activePassword
+                )
                 self.isProcessing = false
                 self.lastOutputURL = resultURL
                 self.statusMessage = "Repaired → \(resultURL.lastPathComponent)"

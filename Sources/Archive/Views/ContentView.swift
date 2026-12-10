@@ -439,10 +439,10 @@ public struct ContentView: View {
 
             HStack {
                 if viewModel.canRepairSelectedArchive && !viewModel.isProcessing {
-                    Button("Repair ZIP…") {
+                    Button("Repair Archive…") {
                         viewModel.repairSelectedArchive()
                     }
-                    .help("Rebuild damaged ZIP central directory using zip -FF")
+                    .help("Rebuild damaged ZIP headers or salvage intact files into a clean archive")
                 }
                 Spacer()
                 if viewModel.isProcessing {
