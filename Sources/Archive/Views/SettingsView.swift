@@ -78,12 +78,14 @@ public struct SettingsView: View {
                 toolRow("tar", url: viewModel.tools.tar, installHint: "Built-in macOS")
                 toolRow("ditto", url: viewModel.tools.ditto, installHint: "Built-in macOS")
                 toolRow("hdiutil", url: viewModel.tools.hdiutil, installHint: "Built-in macOS")
+                toolRow("pkgutil", url: viewModel.tools.pkgutil, installHint: "Built-in macOS")
             }
 
             Section {
                 toolRow("zstd", url: viewModel.tools.zstd, installHint: "brew install zstd")
                 toolRow("xz", url: viewModel.tools.xz, installHint: "brew install xz")
                 toolRow("7zz / 7z", url: viewModel.tools.sevenZip, installHint: "brew install sevenzip")
+                toolRow("innoextract", url: viewModel.tools.innoextract, installHint: "brew install innoextract")
                 toolRow("rar", url: viewModel.tools.rar, installHint: "brew install --cask rar")
             } header: {
                 Text("Optional Format Tools")

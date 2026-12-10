@@ -62,7 +62,16 @@ public actor ArchiveEngine {
         }
 
         if let lsar = tools.lsar {
-            return try await inspectWithLsar(lsar: lsar, archiveURL: archiveURL, password: password)
+            do {
+                return try await inspectWithLsar(lsar: lsar, archiveURL: archiveURL, password: password)
+            } catch ArchiveError.commandFailed(let tool, let code, let details) {
+                if archiveURL.pathExtension.lowercased() == "exe",
+                   details.lowercased().contains("recognize") || details.lowercased().contains("unsupported"),
+                   let inno = tools.innoextract {
+                    return try await inspectWithInnoextract(innoextract: inno, archiveURL: archiveURL)
+                }
+                throw ArchiveError.commandFailed(tool: tool, code: code, details: details)
+            }
         }
 
         if archiveURL.pathExtension.lowercased() == "zip", let unzip = tools.unzip {
@@ -148,6 +157,28 @@ public actor ArchiveEngine {
         )
     }
 
+    private func inspectWithInnoextract(innoextract: URL, archiveURL: URL) async throws -> ArchiveInspection {
+        let result = try await runProcess(
+            executable: innoextract,
+            arguments: ["--list", "--quiet", archiveURL.path]
+        )
+        guard result.exitCode == 0 else {
+            throw ArchiveError.commandFailed(tool: "innoextract", code: result.exitCode, details: result.stderrString)
+        }
+        let lines = result.stdoutString
+            .split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        let entries = lines.map { ArchiveEntry(path: $0, size: nil, isDirectory: false, isEncrypted: false) }
+        return ArchiveInspection(
+            formatName: "Inno Setup Installer",
+            isEncrypted: false,
+            entryCount: entries.count,
+            totalUncompressedSize: 0,
+            entries: entries
+        )
+    }
+
     // MARK: - Decompression
 
     public func decompress(
@@ -194,6 +225,38 @@ public actor ArchiveEngine {
             return targetDir
         }
 
+        if lowerName.hasSuffix(".pkg"),
+           options.selectedEntryPaths == nil,
+           let pkgutil = tools.pkgutil {
+            let baseName = ArchiveFileDetector.strippedArchiveName(for: archiveURL)
+            var expandTarget = targetDir.appendingPathComponent(baseName)
+            let fm = FileManager.default
+            if fm.fileExists(atPath: expandTarget.path) {
+                switch options.conflictPolicy {
+                case .overwrite:
+                    try fm.removeItem(at: expandTarget)
+                case .skip:
+                    onProgress?(1.0)
+                    return targetDir
+                case .rename:
+                    var idx = 2
+                    while fm.fileExists(atPath: expandTarget.path) {
+                        expandTarget = targetDir.appendingPathComponent("\(baseName)-\(idx)")
+                        idx += 1
+                    }
+                }
+            }
+            let res = try await runProcess(
+                executable: pkgutil,
+                arguments: ["--expand-full", archiveURL.path, expandTarget.path]
+            )
+            if res.exitCode == 0 {
+                onProgress?(1.0)
+                return targetDir
+            }
+            // Fall through to unar if pkgutil cannot expand (e.g. legacy bundle pkg).
+        }
+
         if let unar = tools.unar {
             do {
                 try await decompressWithUnar(
@@ -207,8 +270,20 @@ public actor ArchiveEngine {
                 )
                 return targetDir
             } catch ArchiveError.commandFailed(_, _, let details) {
-                if let sevenZip = tools.sevenZip,
-                   details.lowercased().contains("recognize") || details.lowercased().contains("unsupported") {
+                let lowerDetails = details.lowercased()
+                let isUnrecognized = lowerDetails.contains("recognize") || lowerDetails.contains("unsupported")
+                if isUnrecognized, lowerName.hasSuffix(".exe"), let inno = tools.innoextract {
+                    try await decompressWithInnoextract(
+                        innoextract: inno,
+                        archiveURL: archiveURL,
+                        targetDir: targetDir,
+                        password: password,
+                        options: options,
+                        onProgress: onProgress
+                    )
+                    return targetDir
+                }
+                if isUnrecognized, let sevenZip = tools.sevenZip {
                     try await decompressWithSevenZip(
                         sevenZip: sevenZip,
                         archiveURL: archiveURL,
@@ -221,6 +296,18 @@ public actor ArchiveEngine {
                 }
                 throw ArchiveError.commandFailed(tool: "unar", code: 1, details: details)
             }
+        }
+
+        if lowerName.hasSuffix(".exe"), let inno = tools.innoextract {
+            try await decompressWithInnoextract(
+                innoextract: inno,
+                archiveURL: archiveURL,
+                targetDir: targetDir,
+                password: password,
+                options: options,
+                onProgress: onProgress
+            )
+            return targetDir
         }
 
         if let sevenZip = tools.sevenZip {
@@ -355,6 +442,34 @@ public actor ArchiveEngine {
                 throw (password?.isEmpty == false) ? ArchiveError.wrongPassword : ArchiveError.passwordRequired
             }
             throw ArchiveError.commandFailed(tool: sevenZip.lastPathComponent, code: res.exitCode, details: res.stderrString)
+        }
+        onProgress?(1.0)
+    }
+
+    private func decompressWithInnoextract(
+        innoextract: URL,
+        archiveURL: URL,
+        targetDir: URL,
+        password: String?,
+        options: DecompressOptions,
+        onProgress: (@Sendable (Double) -> Void)?
+    ) async throws {
+        var args = ["--extract", "--output-dir", targetDir.path]
+        if options.conflictPolicy == .skip {
+            args.append("--collisions=rename")
+        }
+        if let password, !password.isEmpty {
+            args.append(contentsOf: ["--password", password])
+        }
+        args.append(archiveURL.path)
+
+        let res = try await runProcess(executable: innoextract, arguments: args)
+        let combined = (res.stdoutString + "\n" + res.stderrString).lowercased()
+        if res.exitCode != 0 {
+            if isPasswordError(combined) {
+                throw (password?.isEmpty == false) ? ArchiveError.wrongPassword : ArchiveError.passwordRequired
+            }
+            throw ArchiveError.commandFailed(tool: "innoextract", code: res.exitCode, details: res.stderrString)
         }
         onProgress?(1.0)
     }

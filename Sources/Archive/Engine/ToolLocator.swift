@@ -10,6 +10,8 @@ public struct ToolInventory: Sendable {
     public let tar: URL?
     public let ditto: URL?
     public let hdiutil: URL?
+    public let pkgutil: URL?
+    public let innoextract: URL?
     public let gzip: URL?
     public let bzip2: URL?
     public let xz: URL?
@@ -103,6 +105,8 @@ public enum ToolLocator {
             tar: findExecutable("tar"),
             ditto: findExecutable("ditto"),
             hdiutil: findExecutable("hdiutil"),
+            pkgutil: findExecutable("pkgutil"),
+            innoextract: findExecutable("innoextract"),
             gzip: findExecutable("gzip"),
             bzip2: findExecutable("bzip2"),
             xz: findExecutable("xz"),
