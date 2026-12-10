@@ -98,7 +98,11 @@ public final class ArchiveViewModel {
         self.autoExtractOnOpen = defaults.object(forKey: "autoExtractOnOpen") as? Bool ?? false
     }
 
-    public func handleIncomingURLs(_ urls: [URL], openedFromFinder: Bool = false) {
+    public func handleIncomingURLs(
+        _ urls: [URL],
+        openedFromFinder: Bool = false,
+        forcedMode: OperationMode? = nil
+    ) {
         let valid = urls.filter { FileManager.default.fileExists(atPath: $0.path) }
         guard !valid.isEmpty else { return }
 
@@ -108,9 +112,9 @@ public final class ArchiveViewModel {
         selectedItems = valid
 
         let allArchives = valid.allSatisfy { ArchiveFileDetector.isArchive($0) }
-        mode = allArchives ? .decompress : .compress
+        mode = forcedMode ?? (allArchives ? .decompress : .compress)
 
-        if allArchives, valid.count == 1 {
+        if mode == .decompress, valid.count == 1 {
             inspectArchive(valid[0])
             if openedFromFinder && autoExtractOnOpen {
                 performDecompression()
