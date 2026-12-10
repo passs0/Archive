@@ -31,8 +31,8 @@ public struct ContentView: View {
                 statusFooter
             }
         }
-        .padding(16)
-        .frame(minWidth: 440, idealWidth: 480, maxWidth: 640, minHeight: 360, idealHeight: 460)
+        .padding(14)
+        .frame(width: 520)
         .background(.windowBackground)
         .toolbar {
             ToolbarItem(placement: .principal) {
@@ -157,9 +157,9 @@ public struct ContentView: View {
             .controlSize(.regular)
             .padding(.top, 4)
         }
-        .padding(.vertical, 36)
-        .padding(.horizontal, 20)
-        .frame(maxWidth: .infinity, minHeight: 220, maxHeight: .infinity)
+        .padding(.vertical, 28)
+        .padding(.horizontal, 16)
+        .frame(maxWidth: .infinity, minHeight: 170)
     }
 
     private var selectedItemsCard: some View {

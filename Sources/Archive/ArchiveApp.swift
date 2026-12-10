@@ -87,7 +87,7 @@ struct ArchiveApp: App {
                     appDelegate.viewModel = viewModel
                 }
         }
-        .windowResizability(.contentMinSize)
+        .windowResizability(.contentSize)
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button("Open Files…") {
