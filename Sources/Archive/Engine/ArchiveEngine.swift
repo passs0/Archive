@@ -666,6 +666,36 @@ public actor ArchiveEngine {
         }
     }
 
+    // MARK: - Repair
+
+    public func repairZip(archiveURL: URL, outputURL: URL) async throws -> URL {
+        guard let zip = tools.zip else {
+            throw ArchiveError.toolMissing("zip is not installed.")
+        }
+        guard FileManager.default.fileExists(atPath: archiveURL.path) else {
+            throw ArchiveError.invalidInput("Archive not found: \(archiveURL.lastPathComponent)")
+        }
+
+        let fm = FileManager.default
+        if fm.fileExists(atPath: outputURL.path) {
+            try fm.removeItem(at: outputURL)
+        }
+
+        // zip -FF scans raw bytes and rebuilds damaged/missing central directories.
+        let res = try await runProcess(
+            executable: zip,
+            arguments: ["-FF", archiveURL.path, "--out", outputURL.path],
+            stdinData: Data("y\n".utf8)
+        )
+
+        if fm.fileExists(atPath: outputURL.path) {
+            return outputURL
+        }
+
+        let details = res.stderrString.isEmpty ? res.stdoutString : res.stderrString
+        throw ArchiveError.commandFailed(tool: "zip", code: res.exitCode, details: details)
+    }
+
     // MARK: - Helpers
 
     private struct StagingContext {

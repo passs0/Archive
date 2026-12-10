@@ -20,6 +20,9 @@ public struct ContentView: View {
 
     public var body: some View {
         VStack(spacing: 14) {
+            if viewModel.tools.unar == nil {
+                missingToolsBanner
+            }
             dropZone
             if !viewModel.selectedItems.isEmpty {
                 optionsCard
@@ -67,6 +70,34 @@ public struct ContentView: View {
                 )
             }
         }
+    }
+
+    // MARK: - Tool Verification Banner
+
+    private var missingToolsBanner: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("unar not found on this Mac")
+                    .font(.caption.weight(.semibold))
+                Text("Install with: brew install unar")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button("Copy") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString("brew install unar", forType: .string)
+            }
+            .controlSize(.small)
+            Button("Verify") {
+                viewModel.refreshTools()
+            }
+            .controlSize(.small)
+        }
+        .padding(10)
+        .background(Color.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 
     // MARK: - Drop Zone
@@ -407,6 +438,12 @@ public struct ContentView: View {
             }
 
             HStack {
+                if viewModel.canRepairSelectedArchive && !viewModel.isProcessing {
+                    Button("Repair ZIP…") {
+                        viewModel.repairSelectedArchive()
+                    }
+                    .help("Rebuild damaged ZIP central directory using zip -FF")
+                }
                 Spacer()
                 if viewModel.isProcessing {
                     Button("Cancel", role: .cancel) {

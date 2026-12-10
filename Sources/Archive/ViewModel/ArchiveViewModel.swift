@@ -192,6 +192,57 @@ public final class ArchiveViewModel {
         }
     }
 
+    public var canRepairSelectedArchive: Bool {
+        mode == .decompress
+            && selectedItems.count == 1
+            && selectedItems[0].pathExtension.lowercased() == "zip"
+            && tools.zip != nil
+            && !isProcessing
+    }
+
+    public func repairSelectedArchive() {
+        guard canRepairSelectedArchive else { return }
+        let sourceURL = selectedItems[0]
+
+        let savePanel = NSSavePanel()
+        savePanel.canCreateDirectories = true
+        let baseName = sourceURL.deletingPathExtension().lastPathComponent
+        savePanel.nameFieldStringValue = "\(baseName)-repaired.zip"
+        savePanel.directoryURL = sourceURL.deletingLastPathComponent()
+        savePanel.message = "Save the repaired ZIP archive."
+
+        guard savePanel.runModal() == .OK, var outputURL = savePanel.url else {
+            return
+        }
+        if outputURL.pathExtension.lowercased() != "zip" {
+            outputURL = outputURL.appendingPathExtension("zip")
+        }
+
+        isProcessing = true
+        errorMessage = nil
+        lastOutputURL = nil
+        statusMessage = "Repairing \(sourceURL.lastPathComponent)…"
+
+        currentTask = Task {
+            do {
+                let resultURL = try await engine.repairZip(archiveURL: sourceURL, outputURL: outputURL)
+                self.isProcessing = false
+                self.lastOutputURL = resultURL
+                self.statusMessage = "Repaired → \(resultURL.lastPathComponent)"
+                if self.revealInFinder {
+                    NSWorkspace.shared.activateFileViewerSelecting([resultURL])
+                }
+            } catch is CancellationError, ArchiveError.cancelled {
+                self.isProcessing = false
+                self.statusMessage = "Repair cancelled."
+            } catch {
+                self.isProcessing = false
+                self.errorMessage = error.localizedDescription
+                self.statusMessage = nil
+            }
+        }
+    }
+
     public func performPrimaryAction() {
         switch mode {
         case .compress:
