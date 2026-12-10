@@ -26,11 +26,13 @@ public struct ContentView: View {
             dropZone
             if !viewModel.selectedItems.isEmpty {
                 optionsCard
+                statusFooter
+            } else if viewModel.statusMessage != nil || viewModel.errorMessage != nil {
+                statusFooter
             }
-            statusFooter
         }
         .padding(16)
-        .frame(minWidth: 440, idealWidth: 460, maxWidth: 620, minHeight: 480, idealHeight: 540)
+        .frame(minWidth: 440, idealWidth: 480, maxWidth: 640, minHeight: 360, idealHeight: 460)
         .background(.windowBackground)
         .toolbar {
             ToolbarItem(placement: .principal) {
@@ -157,7 +159,7 @@ public struct ContentView: View {
         }
         .padding(.vertical, 36)
         .padding(.horizontal, 20)
-        .frame(maxWidth: .infinity, minHeight: 200)
+        .frame(maxWidth: .infinity, minHeight: 220, maxHeight: .infinity)
     }
 
     private var selectedItemsCard: some View {

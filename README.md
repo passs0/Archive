@@ -10,6 +10,10 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="MIT License" /></a>
 </p>
 
+<p align="center">
+  <img src="assets/preview.png" width="680" alt="Archive" />
+</p>
+
 ---
 
 ## What it does
