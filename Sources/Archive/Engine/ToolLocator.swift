@@ -14,6 +14,20 @@ public struct ToolInventory: Sendable {
     public let xz: URL?
     public let zstd: URL?
 
+    public var hasCoreExtractor: Bool {
+        unar != nil || sevenZip != nil || unzip != nil
+    }
+
+    public var usesAES256ForZip: Bool {
+        sevenZip != nil
+    }
+
+    public func isBundled(_ url: URL?) -> Bool {
+        guard let url else { return false }
+        let helpersPath = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers").path
+        return url.path.hasPrefix(helpersPath)
+    }
+
     public func isCompressionSupported(for format: CompressionFormat) -> Bool {
         switch format {
         case .zip:
@@ -59,13 +73,19 @@ public struct ToolInventory: Sendable {
 }
 
 public enum ToolLocator {
-    private static let searchDirectories: [String] = [
-        "/opt/homebrew/bin",
-        "/usr/local/bin",
-        "/usr/bin",
-        "/bin",
-        "/usr/sbin"
-    ]
+    private static var searchDirectories: [String] {
+        var dirs: [String] = []
+        let bundledHelpers = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers").path
+        dirs.append(bundledHelpers)
+        dirs.append(contentsOf: [
+            "/opt/homebrew/bin",
+            "/usr/local/bin",
+            "/usr/bin",
+            "/bin",
+            "/usr/sbin"
+        ])
+        return dirs
+    }
 
     public static func discover() -> ToolInventory {
         ToolInventory(

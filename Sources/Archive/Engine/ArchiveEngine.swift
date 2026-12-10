@@ -193,8 +193,34 @@ public actor ArchiveEngine {
         }
 
         if let unar = tools.unar {
-            try await decompressWithUnar(
-                unar: unar,
+            do {
+                try await decompressWithUnar(
+                    unar: unar,
+                    archiveURL: archiveURL,
+                    targetDir: targetDir,
+                    password: password,
+                    options: options
+                )
+                return targetDir
+            } catch ArchiveError.commandFailed(_, _, let details) {
+                if let sevenZip = tools.sevenZip,
+                   details.lowercased().contains("recognize") || details.lowercased().contains("unsupported") {
+                    try await decompressWithSevenZip(
+                        sevenZip: sevenZip,
+                        archiveURL: archiveURL,
+                        targetDir: targetDir,
+                        password: password,
+                        options: options
+                    )
+                    return targetDir
+                }
+                throw ArchiveError.commandFailed(tool: "unar", code: 1, details: details)
+            }
+        }
+
+        if let sevenZip = tools.sevenZip {
+            try await decompressWithSevenZip(
+                sevenZip: sevenZip,
                 archiveURL: archiveURL,
                 targetDir: targetDir,
                 password: password,
@@ -272,6 +298,37 @@ public actor ArchiveEngine {
         }
     }
 
+    private func decompressWithSevenZip(
+        sevenZip: URL,
+        archiveURL: URL,
+        targetDir: URL,
+        password: String?,
+        options: DecompressOptions
+    ) async throws {
+        var args = ["x", "-y"]
+        switch options.conflictPolicy {
+        case .overwrite: args.append("-aoa")
+        case .rename: args.append("-aou")
+        case .skip: args.append("-aos")
+        }
+        if let password, !password.isEmpty {
+            args.append("-p\(password)")
+        } else {
+            args.append("-p")
+        }
+        args.append("-o\(targetDir.path)")
+        args.append(archiveURL.path)
+
+        let res = try await runProcess(executable: sevenZip, arguments: args)
+        let combined = (res.stdoutString + "\n" + res.stderrString).lowercased()
+        if res.exitCode != 0 {
+            if isPasswordError(combined) {
+                throw (password?.isEmpty == false) ? ArchiveError.wrongPassword : ArchiveError.passwordRequired
+            }
+            throw ArchiveError.commandFailed(tool: sevenZip.lastPathComponent, code: res.exitCode, details: res.stderrString)
+        }
+    }
+
     // MARK: - Compression
 
     public func compress(
@@ -318,6 +375,7 @@ public actor ArchiveEngine {
                 outputURL: outputURL,
                 level: options.level,
                 password: cleanPassword,
+                splitVolumeMB: options.splitVolumeMB,
                 excludeMacMetadata: options.excludeMacMetadata
             )
 
@@ -328,6 +386,7 @@ public actor ArchiveEngine {
                 outputURL: outputURL,
                 level: options.level,
                 password: cleanPassword,
+                splitVolumeMB: options.splitVolumeMB,
                 excludeMacMetadata: options.excludeMacMetadata
             )
 
@@ -369,12 +428,38 @@ public actor ArchiveEngine {
         outputURL: URL,
         level: CompressionLevel,
         password: String?,
+        splitVolumeMB: Int?,
         excludeMacMetadata: Bool
     ) async throws {
+        // Prefer 7zz when encrypting (AES-256) or when zip is unavailable.
+        if let sevenZip = tools.sevenZip, (password != nil || tools.zip == nil) {
+            var args = ["a", "-tzip", "-mx=\(level.numericLevel)"]
+            if let password {
+                args.append("-p\(password)")
+                args.append("-mem=AES256")
+            }
+            if let splitVolumeMB, splitVolumeMB > 0 {
+                args.append("-v\(splitVolumeMB)m")
+            }
+            if excludeMacMetadata {
+                args.append(contentsOf: ["-xr!*.DS_Store", "-xr!__MACOSX"])
+            }
+            args.append(outputURL.path)
+            args.append(contentsOf: relativeNames)
+            let res = try await runProcess(executable: sevenZip, arguments: args, currentDirectory: workingDir)
+            if res.exitCode != 0 {
+                throw ArchiveError.commandFailed(tool: sevenZip.lastPathComponent, code: res.exitCode, details: res.stderrString)
+            }
+            return
+        }
+
         if let zip = tools.zip {
             var args = ["-r", "-q", "-\(level.numericLevel)"]
             if let password {
                 args.append(contentsOf: ["-P", password])
+            }
+            if let splitVolumeMB, splitVolumeMB > 0 {
+                args.append(contentsOf: ["-s", "\(splitVolumeMB)m"])
             }
             args.append(outputURL.path)
             args.append(contentsOf: relativeNames)
@@ -389,24 +474,6 @@ public actor ArchiveEngine {
             return
         }
 
-        if let sevenZip = tools.sevenZip {
-            var args = ["a", "-tzip", "-mx=\(level.numericLevel)"]
-            if let password {
-                args.append("-p\(password)")
-                args.append("-mem=AES256")
-            }
-            if excludeMacMetadata {
-                args.append(contentsOf: ["-xr!*.DS_Store", "-xr!__MACOSX"])
-            }
-            args.append(outputURL.path)
-            args.append(contentsOf: relativeNames)
-            let res = try await runProcess(executable: sevenZip, arguments: args, currentDirectory: workingDir)
-            if res.exitCode != 0 {
-                throw ArchiveError.commandFailed(tool: sevenZip.lastPathComponent, code: res.exitCode, details: res.stderrString)
-            }
-            return
-        }
-
         throw ArchiveError.toolMissing("zip is not installed.")
     }
 
@@ -416,6 +483,7 @@ public actor ArchiveEngine {
         outputURL: URL,
         level: CompressionLevel,
         password: String?,
+        splitVolumeMB: Int?,
         excludeMacMetadata: Bool
     ) async throws {
         guard let sevenZip = tools.sevenZip else {
@@ -426,6 +494,9 @@ public actor ArchiveEngine {
         if let password {
             args.append("-p\(password)")
             args.append("-mhe=on")
+        }
+        if let splitVolumeMB, splitVolumeMB > 0 {
+            args.append("-v\(splitVolumeMB)m")
         }
         if excludeMacMetadata {
             args.append(contentsOf: ["-xr!*.DS_Store", "-xr!__MACOSX"])

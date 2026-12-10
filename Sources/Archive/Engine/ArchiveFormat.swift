@@ -36,6 +36,15 @@ public enum CompressionFormat: String, CaseIterable, Identifiable, Sendable, Cod
         }
     }
 
+    public var supportsSplitVolumes: Bool {
+        switch self {
+        case .zip, .sevenZ:
+            return true
+        case .tar, .tarGz, .tarBz2, .tarXz, .tarZst, .cpgz, .dmg:
+            return false
+        }
+    }
+
     public var supportsCompressionLevel: Bool {
         switch self {
         case .zip, .tarGz, .tarZst, .tarXz, .tarBz2, .sevenZ:
@@ -86,10 +95,33 @@ public enum ConflictPolicy: String, CaseIterable, Identifiable, Sendable, Codabl
     public var id: String { rawValue }
 }
 
+public enum SplitVolumePreset: String, CaseIterable, Identifiable, Sendable, Codable {
+    case none = "Single File"
+    case mb10 = "10 MB"
+    case mb100 = "100 MB"
+    case mb500 = "500 MB"
+    case gb1 = "1 GB"
+    case gb2 = "2 GB"
+
+    public var id: String { rawValue }
+
+    public var megabytes: Int? {
+        switch self {
+        case .none: return nil
+        case .mb10: return 10
+        case .mb100: return 100
+        case .mb500: return 500
+        case .gb1: return 1024
+        case .gb2: return 2048
+        }
+    }
+}
+
 public struct CompressOptions: Sendable {
     public var format: CompressionFormat
     public var level: CompressionLevel
     public var password: String?
+    public var splitVolumeMB: Int?
     public var excludeMacMetadata: Bool
     public var deleteSourceAfterCompression: Bool
 
@@ -97,12 +129,14 @@ public struct CompressOptions: Sendable {
         format: CompressionFormat = .zip,
         level: CompressionLevel = .normal,
         password: String? = nil,
+        splitVolumeMB: Int? = nil,
         excludeMacMetadata: Bool = true,
         deleteSourceAfterCompression: Bool = false
     ) {
         self.format = format
         self.level = level
         self.password = password
+        self.splitVolumeMB = splitVolumeMB
         self.excludeMacMetadata = excludeMacMetadata
         self.deleteSourceAfterCompression = deleteSourceAfterCompression
     }
@@ -153,10 +187,13 @@ public struct ArchiveInspection: Sendable {
 
 public enum ArchiveFileDetector {
     public static let supportedExtensions: Set<String> = [
-        "zip", "7z", "rar", "tar", "gz", "tgz", "bz2", "tbz2", "tbz",
-        "xz", "txz", "zst", "tzst", "lzma", "tlz", "iso", "cab",
-        "lha", "lzh", "arj", "cpio", "cpgz", "xar", "dmg", "pax",
-        "sit", "sitx", "ace", "rpm", "deb", "war", "jar", "apk", "ipa"
+        "zip", "z01", "7z", "001", "rar", "r00", "tar", "gz", "tgz", "bz2", "tbz2", "tbz",
+        "xz", "txz", "zst", "tzst", "lzma", "tlz", "lz", "lz4", "br",
+        "iso", "udf", "cab", "lha", "lzh", "arj", "cpio", "cpgz", "xar", "pkg", "dmg", "pax",
+        "sit", "sitx", "ace", "arc", "pak", "zoo", "rpm", "deb",
+        "war", "jar", "ear", "apk", "ipa", "xpi", "crx",
+        "exe", "msi", "wim", "esd", "swm", "chm", "nsis", "squashfs",
+        "vhd", "vhdx", "vmdk", "qcow2"
     ]
 
     public static func isArchive(_ url: URL) -> Bool {

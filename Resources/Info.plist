@@ -100,8 +100,11 @@
 			<key>CFBundleTypeExtensions</key>
 			<array>
 				<string>zip</string>
+				<string>z01</string>
 				<string>7z</string>
+				<string>001</string>
 				<string>rar</string>
+				<string>r00</string>
 				<string>tar</string>
 				<string>gz</string>
 				<string>tgz</string>
@@ -120,6 +123,19 @@
 				<string>cpio</string>
 				<string>cpgz</string>
 				<string>xar</string>
+				<string>pkg</string>
+				<string>exe</string>
+				<string>msi</string>
+				<string>wim</string>
+				<string>esd</string>
+				<string>chm</string>
+				<string>squashfs</string>
+				<string>vhd</string>
+				<string>vhdx</string>
+				<string>vmdk</string>
+				<string>qcow2</string>
+				<string>rpm</string>
+				<string>deb</string>
 			</array>
 		</dict>
 	</array>

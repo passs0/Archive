@@ -80,10 +80,20 @@ public struct SettingsView: View {
                 toolRow("hdiutil", url: viewModel.tools.hdiutil, installHint: "Built-in macOS")
             }
 
-            Section("Optional Format Tools") {
+            Section {
                 toolRow("zstd", url: viewModel.tools.zstd, installHint: "brew install zstd")
                 toolRow("xz", url: viewModel.tools.xz, installHint: "brew install xz")
                 toolRow("7zz / 7z", url: viewModel.tools.sevenZip, installHint: "brew install sevenzip")
+            } header: {
+                Text("Optional Format Tools")
+            } footer: {
+                HStack {
+                    Spacer()
+                    Button("Verify Tools") {
+                        viewModel.refreshTools()
+                    }
+                    .controlSize(.small)
+                }
             }
         }
         .formStyle(.grouped)
@@ -95,7 +105,8 @@ public struct SettingsView: View {
                 .fontWeight(.medium)
             Spacer()
             if let url {
-                Label(url.path, systemImage: "checkmark.circle.fill")
+                let label = viewModel.tools.isBundled(url) ? "Bundled" : url.path
+                Label(label, systemImage: "checkmark.circle.fill")
                     .font(.caption)
                     .foregroundStyle(.green)
                     .lineLimit(1)

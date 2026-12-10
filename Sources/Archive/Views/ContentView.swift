@@ -103,7 +103,7 @@ public struct ContentView: View {
             VStack(spacing: 4) {
                 Text(viewModel.mode == .compress ? "Drop Files or Folders to Compress" : "Drop Archives to Extract")
                     .font(.headline)
-                Text("Supports ZIP, 7Z, RAR, TAR, GZ, XZ, ZST, ISO, DMG, and more")
+                Text("Supports ZIP, 7Z, RAR, TAR, GZ, XZ, ZST, ISO, DMG, EXE, and more")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
@@ -265,9 +265,30 @@ public struct ContentView: View {
                 }
             }
 
+            if viewModel.compressFormat.supportsSplitVolumes {
+                HStack {
+                    Text("Split")
+                        .frame(width: 90, alignment: .leading)
+                    Picker("Split", selection: $viewModel.splitVolumePreset) {
+                        ForEach(SplitVolumePreset.allCases) { preset in
+                            Text(preset.rawValue).tag(preset)
+                        }
+                    }
+                    .labelsHidden()
+                }
+            }
+
             if viewModel.compressFormat.supportsPassword {
                 VStack(alignment: .leading, spacing: 8) {
-                    Toggle("Encrypt with password", isOn: $viewModel.usePassword)
+                    HStack {
+                        Toggle("Encrypt with password", isOn: $viewModel.usePassword)
+                        Spacer()
+                        if viewModel.usePassword {
+                            Text(encryptionBadgeText)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
 
                     if viewModel.usePassword {
                         HStack {
@@ -401,6 +422,17 @@ public struct ContentView: View {
                     .keyboardShortcut(.return, modifiers: .command)
                 }
             }
+        }
+    }
+
+    private var encryptionBadgeText: String {
+        switch viewModel.compressFormat {
+        case .zip:
+            return viewModel.tools.usesAES256ForZip ? "AES-256" : "ZipCrypto"
+        case .sevenZ, .dmg:
+            return "AES-256"
+        default:
+            return ""
         }
     }
 

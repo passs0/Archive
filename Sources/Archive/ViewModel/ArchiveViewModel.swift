@@ -33,6 +33,7 @@ public final class ArchiveViewModel {
     }
     public var usePassword = false
     public var password = ""
+    public var splitVolumePreset: SplitVolumePreset = .none
     public var excludeMacMetadata: Bool {
         didSet { UserDefaults.standard.set(excludeMacMetadata, forKey: "excludeMacMetadata") }
     }
@@ -61,8 +62,8 @@ public final class ArchiveViewModel {
     public var lastOutputURL: URL?
     public var passwordPromptRequest: PasswordPromptRequest?
 
-    public let tools: ToolInventory
-    private let engine: ArchiveEngine
+    public private(set) var tools: ToolInventory
+    private var engine: ArchiveEngine
     private var currentTask: Task<Void, Never>?
 
     public init(tools: ToolInventory = ToolLocator.discover()) {
@@ -122,6 +123,12 @@ public final class ArchiveViewModel {
         } else {
             inspection = nil
         }
+    }
+
+    public func refreshTools() {
+        let updated = ToolLocator.discover()
+        tools = updated
+        engine = ArchiveEngine(tools: updated)
     }
 
     public func clearSelection() {
@@ -224,6 +231,7 @@ public final class ArchiveViewModel {
             format: compressFormat,
             level: compressionLevel,
             password: usePassword ? password : nil,
+            splitVolumeMB: compressFormat.supportsSplitVolumes ? splitVolumePreset.megabytes : nil,
             excludeMacMetadata: excludeMacMetadata,
             deleteSourceAfterCompression: false
         )
