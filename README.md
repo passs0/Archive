@@ -25,7 +25,7 @@
 
 ## Install
 
-Download **`Archive-v1.0.0.zip`** from [Releases](https://github.com/passs0/Archive/releases/latest) and drag `Archive.app` to `/Applications`.
+Download **`Archive-v1.0.0.dmg`** from [Releases](https://github.com/passs0/Archive/releases/latest) and drag `Archive.app` to `/Applications`.
 
 Or build from source (requires macOS 14+, Swift 6+, and `unar` via `brew install unar`; optional: `zstd`, `xz`, `sevenzip`):
 
