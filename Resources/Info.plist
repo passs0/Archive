@@ -8,6 +8,10 @@
 	<string>Archive</string>
 	<key>CFBundleExecutable</key>
 	<string>Archive</string>
+	<key>CFBundleIconFile</key>
+	<string>Archive</string>
+	<key>CFBundleIconName</key>
+	<string>Archive</string>
 	<key>CFBundleIdentifier</key>
 	<string>com.archive.macos</string>
 	<key>CFBundleInfoDictionaryVersion</key>

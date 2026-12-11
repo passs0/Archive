@@ -21,7 +21,7 @@
 - **Compress with clean defaults:** Create `ZIP`, `TAR.GZ`, `TAR.ZST`, `TAR.XZ`, `TAR.BZ2`, `TAR`, `7Z`, `CPGZ`, and `DMG` archives, with optional `.DS_Store` and resource-fork exclusion.
 - **Extract almost anything:** Powered by `unar` and `lsar` for `ZIP`, `7Z`, `RAR`, `TAR`, `GZ`, `XZ`, `ZST`, `ISO`, `CAB`, `LHA`, `XAR`, `DMG`, and more.
 - **Password support:** Encrypt `ZIP`, `7Z`, and `DMG` archives, inspect encrypted archives, and get automatic password prompts when extracting protected files.
-- **Native macOS footprint:** Built in pure Swift and SwiftUI (~432 KB app bundle) with negligible idle RAM usage.
+- **Native macOS footprint:** Built in pure Swift and SwiftUI (under 1 MB app bundle) with negligible idle RAM usage.
 
 ## Install
 

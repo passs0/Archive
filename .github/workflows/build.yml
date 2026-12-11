@@ -1,0 +1,50 @@
+name: Build Archive
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-26
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Select latest Xcode
+        run: |
+          XCODE_APP=$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -n 1 || true)
+          if [[ -n "$XCODE_APP" ]]; then
+            sudo xcode-select -s "$XCODE_APP/Contents/Developer"
+          fi
+          xcodebuild -version
+
+      - name: Build Archive.app with dynamic icon
+        run: |
+          swift build -c release -Xswiftc -Osize -Xlinker -dead_strip
+          APP_DIR="Archive.app"
+          rm -rf "$APP_DIR"
+          mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
+          cp .build/release/Archive "$APP_DIR/Contents/MacOS/Archive"
+          cp Resources/Info.plist "$APP_DIR/Contents/Info.plist"
+          strip -rSTx "$APP_DIR/Contents/MacOS/Archive"
+
+          xcrun actool Resources/Archive.icon \
+            --compile "$APP_DIR/Contents/Resources" \
+            --app-icon Archive \
+            --output-partial-info-plist /tmp/icon-info.plist \
+            --platform macosx \
+            --minimum-deployment-target 14.0
+
+          codesign --force --sign - "$APP_DIR"
+          ditto -c -k --sequesterRsrc --keepParent "$APP_DIR" Archive.zip
+          ls -lh "$APP_DIR/Contents/Resources"
+          du -sh "$APP_DIR"
+
+      - name: Upload Archive.zip artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Archive-macOS
+          path: Archive.zip
+          retention-days: 14
