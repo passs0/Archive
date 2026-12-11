@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT_DIR"
 
-swift build -c release
+swift build -c release -Xswiftc -Osize -Xlinker -dead_strip
 
 APP_DIR="$ROOT_DIR/Archive.app"
 rm -rf "$APP_DIR"
