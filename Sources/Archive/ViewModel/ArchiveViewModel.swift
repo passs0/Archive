@@ -10,6 +10,12 @@ public enum OperationMode: String, CaseIterable, Identifiable, Sendable {
     public var id: String { rawValue }
 }
 
+public enum IncomingAction: Sendable {
+    case standard
+    case quickExtract
+    case selectiveExtract
+}
+
 public struct PasswordPromptRequest: Identifiable, Sendable {
     public let id = UUID()
     public let archiveURL: URL
@@ -59,6 +65,8 @@ public final class ArchiveViewModel {
     // Execution state
     public var isProcessing = false
     public var isInstallingEngine = false
+    public var isQuickExtractMode = false
+    public var shouldShowContentsSheet = false
     public var progress: Double?
     public var statusMessage: String?
     public var errorMessage: String?
@@ -105,7 +113,8 @@ public final class ArchiveViewModel {
     public func handleIncomingURLs(
         _ urls: [URL],
         openedFromFinder: Bool = false,
-        forcedMode: OperationMode? = nil
+        forcedMode: OperationMode? = nil,
+        action: IncomingAction = .standard
     ) {
         let valid = urls.filter { FileManager.default.fileExists(atPath: $0.path) }
         guard !valid.isEmpty else { return }
@@ -114,6 +123,8 @@ public final class ArchiveViewModel {
         statusMessage = nil
         lastOutputURL = nil
         progress = nil
+        shouldShowContentsSheet = false
+        isQuickExtractMode = (action == .quickExtract)
 
         let allArchives = valid.allSatisfy { ArchiveFileDetector.isArchive($0) }
         let resolvedMode = forcedMode ?? (allArchives ? .decompress : .compress)
@@ -122,9 +133,16 @@ public final class ArchiveViewModel {
         if resolvedMode == .decompress {
             let primary = ArchiveFileDetector.primaryVolumes(from: valid)
             selectedItems = primary
-            if primary.count == 1 {
-                inspectArchive(primary[0])
-                if openedFromFinder && autoExtractOnOpen {
+            if action == .quickExtract {
+                if primary.count == 1 {
+                    inspectArchive(primary[0])
+                } else {
+                    inspection = nil
+                }
+                performDecompression()
+            } else if primary.count == 1 {
+                inspectArchive(primary[0], openContentsOnFinish: action == .selectiveExtract)
+                if action == .standard && openedFromFinder && autoExtractOnOpen {
                     performDecompression()
                 }
             } else {
@@ -170,6 +188,8 @@ public final class ArchiveViewModel {
         lastOutputURL = nil
         password = ""
         usePassword = false
+        isQuickExtractMode = false
+        shouldShowContentsSheet = false
     }
 
     public func openFilePanel() {
@@ -199,15 +219,26 @@ public final class ArchiveViewModel {
         currentTask?.cancel()
         currentTask = nil
         isProcessing = false
+        progress = nil
         statusMessage = "Cancelled."
+        if isQuickExtractMode {
+            isQuickExtractMode = false
+        }
     }
 
-    public func inspectArchive(_ url: URL, password: String? = nil) {
+    public func inspectArchive(
+        _ url: URL,
+        password: String? = nil,
+        openContentsOnFinish: Bool = false
+    ) {
         isInspecting = true
         Task {
             do {
                 let info = try await engine.inspect(archiveURL: url, password: password)
                 self.inspection = info
+                if openContentsOnFinish && !info.entries.isEmpty {
+                    self.shouldShowContentsSheet = true
+                }
             } catch ArchiveError.passwordRequired, ArchiveError.wrongPassword {
                 self.inspection = ArchiveInspection(
                     formatName: url.pathExtension.uppercased(),
@@ -216,8 +247,14 @@ public final class ArchiveViewModel {
                     totalUncompressedSize: 0,
                     entries: []
                 )
+                if openContentsOnFinish {
+                    self.errorMessage = "This archive is encrypted. Enter the password first, then open Contents."
+                }
             } catch {
                 self.inspection = nil
+                if openContentsOnFinish {
+                    self.errorMessage = error.localizedDescription
+                }
             }
             self.isInspecting = false
         }
@@ -433,7 +470,7 @@ public final class ArchiveViewModel {
             }
 
             self.isProcessing = false
-            self.progress = nil
+            self.progress = 1.0
             self.lastOutputURL = lastDest
             self.statusMessage = targets.count == 1
                 ? "Extracted \(targets[0].lastPathComponent)"
@@ -441,6 +478,16 @@ public final class ArchiveViewModel {
 
             if self.revealInFinder, let lastDest {
                 NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: lastDest.path)
+            }
+
+            if self.isQuickExtractMode {
+                try? await Task.sleep(for: .milliseconds(700))
+                if self.isQuickExtractMode && self.errorMessage == nil {
+                    NSApp.keyWindow?.close()
+                    self.isQuickExtractMode = false
+                }
+            } else {
+                self.progress = nil
             }
         }
     }

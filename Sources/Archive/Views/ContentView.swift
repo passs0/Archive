@@ -6,7 +6,6 @@ public struct ContentView: View {
     @Bindable var viewModel: ArchiveViewModel
     @State private var isDropTargeted = false
     @State private var showPassword = false
-    @State private var showContentsSheet = false
 
     private static let byteFormatter: ByteCountFormatter = {
         let formatter = ByteCountFormatter()
@@ -19,6 +18,37 @@ public struct ContentView: View {
     }
 
     public var body: some View {
+        Group {
+            if viewModel.isQuickExtractMode {
+                quickStatusBarView
+            } else {
+                mainWorkspaceView
+            }
+        }
+        .background(.windowBackground)
+        .sheet(item: $viewModel.passwordPromptRequest) { request in
+            PasswordPromptSheet(request: request) { enteredPassword in
+                viewModel.passwordPromptRequest = nil
+                viewModel.performDecompression(passwordOverride: enteredPassword)
+            } onCancel: {
+                viewModel.passwordPromptRequest = nil
+                viewModel.isQuickExtractMode = false
+            }
+        }
+        .sheet(isPresented: $viewModel.shouldShowContentsSheet) {
+            if let inspection = viewModel.inspection {
+                ArchiveContentsSheet(
+                    archiveName: viewModel.selectedItems.first?.lastPathComponent ?? "Archive",
+                    inspection: inspection
+                ) { selectedPaths in
+                    viewModel.shouldShowContentsSheet = false
+                    viewModel.performDecompression(selectedEntryPaths: selectedPaths)
+                }
+            }
+        }
+    }
+
+    private var mainWorkspaceView: some View {
         VStack(spacing: 14) {
             if viewModel.tools.unar == nil {
                 missingToolsBanner
@@ -33,7 +63,6 @@ public struct ContentView: View {
         }
         .padding(14)
         .frame(width: 520)
-        .background(.windowBackground)
         .toolbar {
             ToolbarItem(placement: .principal) {
                 Picker("Mode", selection: $viewModel.mode) {
@@ -56,25 +85,68 @@ public struct ContentView: View {
         .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
             handleDrop(providers)
         }
-        .sheet(item: $viewModel.passwordPromptRequest) { request in
-            PasswordPromptSheet(request: request) { enteredPassword in
-                viewModel.passwordPromptRequest = nil
-                viewModel.performDecompression(passwordOverride: enteredPassword)
-            } onCancel: {
-                viewModel.passwordPromptRequest = nil
+    }
+
+    private var quickStatusBarView: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                if let first = viewModel.selectedItems.first {
+                    Image(nsImage: NSWorkspace.shared.icon(forFile: first.path))
+                        .resizable()
+                        .frame(width: 24, height: 24)
+                } else {
+                    Image(systemName: "archivebox")
+                        .font(.title3)
+                        .foregroundStyle(.secondary)
+                }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(viewModel.statusMessage ?? "Extracting…")
+                        .font(.subheadline.weight(.medium))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+
+                    if let error = viewModel.errorMessage {
+                        Text(error)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                            .lineLimit(2)
+                    }
+                }
+
+                Spacer()
+
+                if viewModel.isProcessing, let progress = viewModel.progress {
+                    Text("\(Int((progress * 100).rounded()))%")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+
+                if viewModel.isProcessing {
+                    Button("Cancel", role: .cancel) {
+                        viewModel.cancelCurrentOperation()
+                    }
+                    .controlSize(.small)
+                } else if viewModel.errorMessage != nil {
+                    Button("Done") {
+                        viewModel.isQuickExtractMode = false
+                    }
+                    .controlSize(.small)
+                }
             }
-        }
-        .sheet(isPresented: $showContentsSheet) {
-            if let inspection = viewModel.inspection {
-                ArchiveContentsSheet(
-                    archiveName: viewModel.selectedItems.first?.lastPathComponent ?? "Archive",
-                    inspection: inspection
-                ) { selectedPaths in
-                    showContentsSheet = false
-                    viewModel.performDecompression(selectedEntryPaths: selectedPaths)
+
+            if viewModel.isProcessing {
+                if let progress = viewModel.progress {
+                    ProgressView(value: progress)
+                        .progressViewStyle(.linear)
+                } else {
+                    ProgressView()
+                        .progressViewStyle(.linear)
                 }
             }
         }
+        .padding(14)
+        .frame(width: 380)
     }
 
     // MARK: - Tool Verification Banner
@@ -173,7 +245,7 @@ public struct ContentView: View {
 
                 if viewModel.mode == .decompress, let inspection = viewModel.inspection, !inspection.entries.isEmpty {
                     Button {
-                        showContentsSheet = true
+                        viewModel.shouldShowContentsSheet = true
                     } label: {
                         Label("Contents", systemImage: "list.bullet.indent")
                             .font(.caption)

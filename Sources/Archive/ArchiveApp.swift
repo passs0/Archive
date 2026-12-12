@@ -8,15 +8,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if let viewModel, !pendingURLs.isEmpty {
                 let urls = pendingURLs
                 let mode = pendingForcedMode
+                let action = pendingAction
                 pendingURLs = []
                 pendingForcedMode = nil
-                viewModel.handleIncomingURLs(urls, openedFromFinder: true, forcedMode: mode)
+                pendingAction = .standard
+                viewModel.handleIncomingURLs(urls, openedFromFinder: true, forcedMode: mode, action: action)
             }
         }
     }
 
     private var pendingURLs: [URL] = []
     private var pendingForcedMode: OperationMode?
+    private var pendingAction: IncomingAction = .standard
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.servicesProvider = self
@@ -50,15 +53,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let urls = extractURLs(from: pboard)
         guard !urls.isEmpty else { return }
         NSApp.activate(ignoringOtherApps: true)
-        deliver(urls: urls, forcedMode: .decompress)
+        deliver(urls: urls, forcedMode: .decompress, action: .quickExtract)
     }
 
-    private func deliver(urls: [URL], forcedMode: OperationMode?) {
+    @objc func selectiveExtractWithArchive(
+        _ pboard: NSPasteboard,
+        userData: String?,
+        error: AutoreleasingUnsafeMutablePointer<NSString?>
+    ) {
+        let urls = extractURLs(from: pboard)
+        guard !urls.isEmpty else { return }
+        NSApp.activate(ignoringOtherApps: true)
+        deliver(urls: urls, forcedMode: .decompress, action: .selectiveExtract)
+    }
+
+    private func deliver(urls: [URL], forcedMode: OperationMode?, action: IncomingAction = .standard) {
         if let viewModel {
-            viewModel.handleIncomingURLs(urls, openedFromFinder: true, forcedMode: forcedMode)
+            viewModel.handleIncomingURLs(urls, openedFromFinder: true, forcedMode: forcedMode, action: action)
         } else {
             pendingURLs = urls
             pendingForcedMode = forcedMode
+            pendingAction = action
         }
     }
 
