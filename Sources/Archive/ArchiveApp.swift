@@ -4,7 +4,6 @@ import SwiftUI
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let viewModel = ArchiveViewModel()
-    private var launchedForBackgroundService = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.servicesProvider = self
@@ -12,7 +11,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        !launchedForBackgroundService
+        true
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
@@ -26,9 +25,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     ) {
         let urls = extractURLs(from: pboard)
         guard !urls.isEmpty else { return }
-        runBackgroundService { [self] in
-            await self.viewModel.performHeadlessCompression(urls: urls)
-        }
+        let shouldAutoTerminate = !NSApp.windows.contains { $0.isVisible && $0.title == "Archive" }
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate(ignoringOtherApps: true)
+        NSApp.windows.first?.makeKeyAndOrderFront(nil)
+        viewModel.performQuickCompression(urls: urls, terminateWhenDone: shouldAutoTerminate)
     }
 
     @objc func extractWithArchive(
@@ -38,9 +39,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     ) {
         let urls = extractURLs(from: pboard)
         guard !urls.isEmpty else { return }
-        runBackgroundService { [self] in
-            await self.viewModel.performHeadlessExtraction(urls: urls)
-        }
+        let shouldAutoTerminate = !NSApp.windows.contains { $0.isVisible && $0.title == "Archive" }
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate(ignoringOtherApps: true)
+        NSApp.windows.first?.makeKeyAndOrderFront(nil)
+        viewModel.performQuickExtraction(urls: urls, terminateWhenDone: shouldAutoTerminate)
     }
 
     @objc func selectiveExtractWithArchive(
@@ -50,29 +53,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     ) {
         let urls = extractURLs(from: pboard)
         guard !urls.isEmpty else { return }
-        launchedForBackgroundService = false
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
         NSApp.windows.first?.makeKeyAndOrderFront(nil)
         viewModel.handleIncomingURLs(urls, openedFromFinder: true, forcedMode: .decompress, action: .selectiveExtract)
-    }
-
-    private func runBackgroundService(_ work: @escaping @MainActor () async -> Void) {
-        let hadVisibleWindow = NSApp.windows.contains { $0.isVisible && $0.title == "Archive" }
-        if !hadVisibleWindow {
-            launchedForBackgroundService = true
-            NSApp.setActivationPolicy(.accessory)
-            for window in NSApp.windows {
-                window.orderOut(nil)
-            }
-        }
-
-        Task { @MainActor in
-            await work()
-            if launchedForBackgroundService {
-                NSApp.terminate(nil)
-            }
-        }
     }
 
     private func extractURLs(from pboard: NSPasteboard) -> [URL] {
