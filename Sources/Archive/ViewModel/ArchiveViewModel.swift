@@ -316,6 +316,127 @@ public final class ArchiveViewModel {
         }
     }
 
+    public func performHeadlessCompression(urls: [URL]) async {
+        let valid = urls.filter { FileManager.default.fileExists(atPath: $0.path) }
+        guard !valid.isEmpty else { return }
+
+        let format = compressFormat
+        let baseName: String
+        if valid.count == 1 {
+            let item = valid[0]
+            let isDir = (try? item.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+            baseName = isDir ? item.lastPathComponent : item.deletingPathExtension().lastPathComponent
+        } else {
+            baseName = "Archive"
+        }
+
+        let parentDir = valid[0].deletingLastPathComponent()
+        var outputURL = parentDir.appendingPathComponent("\(baseName).\(format.fileExtension)")
+        var counter = 2
+        while FileManager.default.fileExists(atPath: outputURL.path) {
+            outputURL = parentDir.appendingPathComponent("\(baseName) \(counter).\(format.fileExtension)")
+            counter += 1
+        }
+
+        let options = CompressOptions(
+            format: format,
+            level: compressionLevel,
+            password: nil,
+            splitVolumeMB: format.supportsSplitVolumes ? splitVolumePreset.megabytes : nil,
+            recoveryRecordPercent: (format.supportsRecoveryRecord && includeRecoveryRecord) ? 5 : nil,
+            excludeMacMetadata: excludeMacMetadata,
+            deleteSourceAfterCompression: false
+        )
+
+        do {
+            let resultURL = try await engine.compress(inputs: valid, outputURL: outputURL, options: options)
+            if revealInFinder {
+                NSWorkspace.shared.activateFileViewerSelecting([resultURL])
+            }
+        } catch {
+            showHeadlessError(title: "Compression Failed", message: error.localizedDescription)
+        }
+    }
+
+    public func performHeadlessExtraction(urls: [URL]) async {
+        let valid = urls.filter { FileManager.default.fileExists(atPath: $0.path) }
+        let targets = ArchiveFileDetector.primaryVolumes(from: valid)
+        guard !targets.isEmpty else { return }
+
+        let options = DecompressOptions(
+            conflictPolicy: conflictPolicy,
+            createSubfolderWhenMultiple: createSubfolderWhenMultiple,
+            revealInFinder: revealInFinder,
+            deleteArchiveAfterExtraction: false
+        )
+
+        var lastDest: URL?
+        for archive in targets {
+            var attemptPassword: String? = nil
+            var isRetry = false
+            while true {
+                do {
+                    lastDest = try await engine.decompress(
+                        archiveURL: archive,
+                        destinationDirectory: customDestinationURL,
+                        password: attemptPassword,
+                        options: options
+                    )
+                    break
+                } catch ArchiveError.passwordRequired {
+                    guard let entered = promptForPasswordModal(archiveName: archive.lastPathComponent, isRetry: false) else {
+                        return
+                    }
+                    attemptPassword = entered
+                    isRetry = true
+                } catch ArchiveError.wrongPassword {
+                    guard let entered = promptForPasswordModal(archiveName: archive.lastPathComponent, isRetry: isRetry || true) else {
+                        return
+                    }
+                    attemptPassword = entered
+                    isRetry = true
+                } catch {
+                    showHeadlessError(title: "Extraction Failed", message: error.localizedDescription)
+                    return
+                }
+            }
+        }
+
+        if revealInFinder, let lastDest {
+            NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: lastDest.path)
+        }
+    }
+
+    private func promptForPasswordModal(archiveName: String, isRetry: Bool) -> String? {
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = isRetry ? "Incorrect Password" : "Password Required"
+        alert.informativeText = "Enter the password for \"\(archiveName)\":"
+        alert.alertStyle = .informational
+        alert.addButton(withTitle: "Extract")
+        alert.addButton(withTitle: "Cancel")
+
+        let input = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
+        alert.accessoryView = input
+        alert.window.initialFirstResponder = input
+
+        let response = alert.runModal()
+        guard response == .alertFirstButtonReturn, !input.stringValue.isEmpty else {
+            return nil
+        }
+        return input.stringValue
+    }
+
+    private func showHeadlessError(title: String, message: String) {
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = message
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: "OK")
+        alert.runModal()
+    }
+
     public func performPrimaryAction() {
         switch mode {
         case .compress:

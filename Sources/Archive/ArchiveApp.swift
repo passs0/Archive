@@ -3,23 +3,8 @@ import SwiftUI
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    weak var viewModel: ArchiveViewModel? {
-        didSet {
-            if let viewModel, !pendingURLs.isEmpty {
-                let urls = pendingURLs
-                let mode = pendingForcedMode
-                let action = pendingAction
-                pendingURLs = []
-                pendingForcedMode = nil
-                pendingAction = .standard
-                viewModel.handleIncomingURLs(urls, openedFromFinder: true, forcedMode: mode, action: action)
-            }
-        }
-    }
-
-    private var pendingURLs: [URL] = []
-    private var pendingForcedMode: OperationMode?
-    private var pendingAction: IncomingAction = .standard
+    let viewModel = ArchiveViewModel()
+    private var launchedForBackgroundService = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.servicesProvider = self
@@ -27,11 +12,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        true
+        !launchedForBackgroundService
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
-        deliver(urls: urls, forcedMode: nil)
+        viewModel.handleIncomingURLs(urls, openedFromFinder: true, forcedMode: nil)
     }
 
     @objc func compressWithArchive(
@@ -41,8 +26,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     ) {
         let urls = extractURLs(from: pboard)
         guard !urls.isEmpty else { return }
-        NSApp.activate(ignoringOtherApps: true)
-        deliver(urls: urls, forcedMode: .compress)
+        runBackgroundService { [self] in
+            await self.viewModel.performHeadlessCompression(urls: urls)
+        }
     }
 
     @objc func extractWithArchive(
@@ -52,8 +38,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     ) {
         let urls = extractURLs(from: pboard)
         guard !urls.isEmpty else { return }
-        NSApp.activate(ignoringOtherApps: true)
-        deliver(urls: urls, forcedMode: .decompress, action: .quickExtract)
+        runBackgroundService { [self] in
+            await self.viewModel.performHeadlessExtraction(urls: urls)
+        }
     }
 
     @objc func selectiveExtractWithArchive(
@@ -63,17 +50,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     ) {
         let urls = extractURLs(from: pboard)
         guard !urls.isEmpty else { return }
+        launchedForBackgroundService = false
+        NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
-        deliver(urls: urls, forcedMode: .decompress, action: .selectiveExtract)
+        NSApp.windows.first?.makeKeyAndOrderFront(nil)
+        viewModel.handleIncomingURLs(urls, openedFromFinder: true, forcedMode: .decompress, action: .selectiveExtract)
     }
 
-    private func deliver(urls: [URL], forcedMode: OperationMode?, action: IncomingAction = .standard) {
-        if let viewModel {
-            viewModel.handleIncomingURLs(urls, openedFromFinder: true, forcedMode: forcedMode, action: action)
-        } else {
-            pendingURLs = urls
-            pendingForcedMode = forcedMode
-            pendingAction = action
+    private func runBackgroundService(_ work: @escaping @MainActor () async -> Void) {
+        let hadVisibleWindow = NSApp.windows.contains { $0.isVisible && $0.title == "Archive" }
+        if !hadVisibleWindow {
+            launchedForBackgroundService = true
+            NSApp.setActivationPolicy(.accessory)
+            for window in NSApp.windows {
+                window.orderOut(nil)
+            }
+        }
+
+        Task { @MainActor in
+            await work()
+            if launchedForBackgroundService {
+                NSApp.terminate(nil)
+            }
         }
     }
 
@@ -93,35 +91,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 @main
 struct ArchiveApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
-    @State private var viewModel = ArchiveViewModel()
 
     var body: some Scene {
         WindowGroup("Archive") {
-            ContentView(viewModel: viewModel)
-                .onAppear {
-                    appDelegate.viewModel = viewModel
-                }
+            ContentView(viewModel: appDelegate.viewModel)
         }
         .windowResizability(.contentSize)
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button("Open Files…") {
-                    viewModel.openFilePanel()
+                    appDelegate.viewModel.openFilePanel()
                 }
                 .keyboardShortcut("o", modifiers: .command)
 
                 Divider()
 
                 Button("Clear Selection") {
-                    viewModel.clearSelection()
+                    appDelegate.viewModel.clearSelection()
                 }
                 .keyboardShortcut(.delete, modifiers: .command)
-                .disabled(viewModel.selectedItems.isEmpty || viewModel.isProcessing)
+                .disabled(appDelegate.viewModel.selectedItems.isEmpty || appDelegate.viewModel.isProcessing)
             }
         }
 
         Settings {
-            SettingsView(viewModel: viewModel)
+            SettingsView(viewModel: appDelegate.viewModel)
         }
     }
 }
