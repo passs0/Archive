@@ -95,7 +95,7 @@ public struct ContentView: View {
                         .resizable()
                         .frame(width: 24, height: 24)
                 } else {
-                    Image(systemName: "archivebox")
+                    Image(systemName: "zipper.page")
                         .font(.title3)
                         .foregroundStyle(.secondary)
                 }
@@ -210,7 +210,7 @@ public struct ContentView: View {
 
     private var emptyDropState: some View {
         VStack(spacing: 12) {
-            Image(systemName: viewModel.mode == .compress ? "archivebox" : "shippingbox.and.arrow.backward")
+            Image(systemName: viewModel.mode == .compress ? "zipper.page" : "shippingbox.and.arrow.backward")
                 .font(.system(size: 38, weight: .light))
                 .foregroundStyle(isDropTargeted ? Color.accentColor : .secondary)
 
