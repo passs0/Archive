@@ -1,7 +1,4 @@
 {
-  "features" : [
-    "refractivity"
-  ],
   "fill" : "system-light",
   "groups" : [
     {
@@ -36,11 +33,6 @@
           0,
           0
         ]
-      },
-      "refractivity" : {
-        "depth" : 0.122578125,
-        "enabled" : true,
-        "strength" : 0.1787109375
       },
       "shadow" : {
         "kind" : "neutral",
