@@ -1,11 +1,28 @@
 {
+  "features" : [
+    "refractivity"
+  ],
   "fill" : "system-light",
   "groups" : [
     {
       "blend-mode" : "hard-light",
       "layers" : [
         {
-          "fill" : "system-dark",
+          "fill-specializations" : [
+            {
+              "value" : "system-dark"
+            },
+            {
+              "appearance" : "dark",
+              "value" : {
+                "solid" : "extended-gray:0.75000,1.00000"
+              }
+            },
+            {
+              "appearance" : "tinted",
+              "value" : "system-light"
+            }
+          ],
           "image-name" : "5.4 – layer.svg",
           "name" : "5.4 – layer",
           "position" : {
@@ -17,12 +34,40 @@
           }
         },
         {
-          "fill" : "system-dark",
+          "fill-specializations" : [
+            {
+              "value" : "system-dark"
+            },
+            {
+              "appearance" : "dark",
+              "value" : {
+                "solid" : "extended-gray:0.75000,1.00000"
+              }
+            },
+            {
+              "appearance" : "tinted",
+              "value" : "system-light"
+            }
+          ],
           "image-name" : "4.3 – layer.svg",
           "name" : "4.3 – layer"
         },
         {
-          "fill" : "system-dark",
+          "fill-specializations" : [
+            {
+              "value" : "system-dark"
+            },
+            {
+              "appearance" : "dark",
+              "value" : {
+                "solid" : "extended-gray:0.75000,1.00000"
+              }
+            },
+            {
+              "appearance" : "tinted",
+              "value" : "system-light"
+            }
+          ],
           "image-name" : "3.2 – layer.svg",
           "name" : "3.2 – layer"
         }
@@ -33,6 +78,11 @@
           0,
           0
         ]
+      },
+      "refractivity" : {
+        "depth" : 0.0060546875,
+        "enabled" : true,
+        "strength" : 1
       },
       "shadow" : {
         "kind" : "neutral",
