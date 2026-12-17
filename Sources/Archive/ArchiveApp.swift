@@ -4,6 +4,7 @@ import SwiftUI
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let viewModel = ArchiveViewModel()
+    private let launchTime = ProcessInfo.processInfo.systemUptime
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.servicesProvider = self
@@ -15,7 +16,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
-        viewModel.handleIncomingURLs(urls, openedFromFinder: true, forcedMode: nil)
+        // An open event right after launch with nothing on screen means Finder started us just for this.
+        let launchedForThisOnly = ProcessInfo.processInfo.systemUptime - launchTime < 5
+            && viewModel.selectedItems.isEmpty && !viewModel.isProcessing
+        viewModel.handleFinderOpen(urls, launchedForThisOnly: launchedForThisOnly)
     }
 
     @objc func compressWithArchive(
@@ -56,7 +60,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
         NSApp.windows.first?.makeKeyAndOrderFront(nil)
-        viewModel.handleIncomingURLs(urls, openedFromFinder: true, forcedMode: .decompress, action: .selectiveExtract)
+        viewModel.handleIncomingURLs(urls, forcedMode: .decompress, action: .selectiveExtract)
     }
 
     private func extractURLs(from pboard: NSPasteboard) -> [URL] {

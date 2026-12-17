@@ -2,6 +2,7 @@ import SwiftUI
 
 public struct SettingsView: View {
     @Bindable var viewModel: ArchiveViewModel
+    @State private var isDefaultHandler = DefaultArchiveHandler.isDefault
 
     public init(viewModel: ArchiveViewModel) {
         self.viewModel = viewModel
@@ -34,9 +35,27 @@ public struct SettingsView: View {
 
     private var generalTab: some View {
         Form {
+            Section {
+                HStack {
+                    if isDefaultHandler {
+                        Label("Archive opens your archives", systemImage: "checkmark.circle.fill")
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Button("Make Archive the default app for archives") {
+                            Task {
+                                await DefaultArchiveHandler.makeDefault()
+                                isDefaultHandler = DefaultArchiveHandler.isDefault
+                            }
+                        }
+                    }
+                    Spacer()
+                }
+            } footer: {
+                Text("Double-click an archive in Finder to extract it next to itself.")
+            }
             Toggle("Reveal output in Finder when finished", isOn: $viewModel.revealInFinder)
-            Toggle("Automatically extract archives when opened from Finder", isOn: $viewModel.autoExtractOnOpen)
         }
+        .onAppear { isDefaultHandler = DefaultArchiveHandler.isDefault }
         .formStyle(.grouped)
     }
 
@@ -72,7 +91,7 @@ public struct SettingsView: View {
     private var toolsTab: some View {
         Form {
             Section("Core CLI Tools") {
-                toolRow("unar", url: viewModel.tools.unar, installHint: "brew install unar")
+                toolRow("unar", url: viewModel.tools.unar, installHint: "Optional: encrypted RAR, split volumes")
                 toolRow("lsar", url: viewModel.tools.lsar, installHint: "brew install unar")
                 toolRow("zip", url: viewModel.tools.zip, installHint: "Built-in macOS")
                 toolRow("tar", url: viewModel.tools.tar, installHint: "Built-in macOS")

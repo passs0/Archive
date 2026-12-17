@@ -32,7 +32,9 @@ public struct ContentView: View {
                 viewModel.performDecompression(passwordOverride: enteredPassword)
             } onCancel: {
                 viewModel.passwordPromptRequest = nil
-                viewModel.isQuickExtractMode = false
+                if viewModel.isQuickExtractMode {
+                    viewModel.dismissQuickStatus()
+                }
             }
         }
         .sheet(isPresented: $viewModel.shouldShowContentsSheet) {
@@ -50,7 +52,7 @@ public struct ContentView: View {
 
     private var mainWorkspaceView: some View {
         VStack(spacing: 14) {
-            if viewModel.tools.unar == nil {
+            if viewModel.tools.unar == nil && viewModel.mode == .decompress {
                 missingToolsBanner
             }
             dropZone
@@ -129,7 +131,7 @@ public struct ContentView: View {
                     .controlSize(.small)
                 } else if viewModel.errorMessage != nil {
                     Button("Done") {
-                        viewModel.isQuickExtractMode = false
+                        viewModel.dismissQuickStatus()
                     }
                     .controlSize(.small)
                 }
@@ -156,9 +158,9 @@ public struct ContentView: View {
             Image(systemName: "exclamationmark.triangle.fill")
                 .foregroundStyle(.orange)
             VStack(alignment: .leading, spacing: 2) {
-                Text("unar not found on this Mac")
+                Text("Encrypted RAR and split volumes need unar")
                     .font(.caption.weight(.semibold))
-                Text("Install via Homebrew (brew install unar) or download directly.")
+                Text("Everything else extracts without it.")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }

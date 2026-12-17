@@ -58,9 +58,6 @@ public final class ArchiveViewModel {
     public var revealInFinder: Bool {
         didSet { UserDefaults.standard.set(revealInFinder, forKey: "revealInFinder") }
     }
-    public var autoExtractOnOpen: Bool {
-        didSet { UserDefaults.standard.set(autoExtractOnOpen, forKey: "autoExtractOnOpen") }
-    }
 
     // Execution state
     public var isProcessing = false
@@ -108,12 +105,21 @@ public final class ArchiveViewModel {
 
         self.createSubfolderWhenMultiple = defaults.object(forKey: "createSubfolderWhenMultiple") as? Bool ?? true
         self.revealInFinder = defaults.object(forKey: "revealInFinder") as? Bool ?? true
-        self.autoExtractOnOpen = defaults.object(forKey: "autoExtractOnOpen") as? Bool ?? false
+    }
+
+    /// Finder "open" events: archives extract immediately (like Archive Utility); anything else is staged for compression.
+    public func handleFinderOpen(_ urls: [URL], launchedForThisOnly: Bool) {
+        let valid = urls.filter { FileManager.default.fileExists(atPath: $0.path) }
+        guard !valid.isEmpty else { return }
+        if valid.allSatisfy({ ArchiveFileDetector.isArchive($0) }) {
+            performQuickExtraction(urls: valid, terminateWhenDone: launchedForThisOnly)
+        } else {
+            handleIncomingURLs(valid)
+        }
     }
 
     public func handleIncomingURLs(
         _ urls: [URL],
-        openedFromFinder: Bool = false,
         forcedMode: OperationMode? = nil,
         action: IncomingAction = .standard
     ) {
@@ -143,9 +149,6 @@ public final class ArchiveViewModel {
                 performDecompression()
             } else if primary.count == 1 {
                 inspectArchive(primary[0], openContentsOnFinish: action == .selectiveExtract)
-                if action == .standard && openedFromFinder && autoExtractOnOpen {
-                    performDecompression()
-                }
             } else {
                 inspection = nil
             }
@@ -223,7 +226,15 @@ public final class ArchiveViewModel {
         progress = nil
         statusMessage = "Cancelled."
         if isQuickExtractMode {
-            isQuickExtractMode = false
+            dismissQuickStatus()
+        }
+    }
+
+    /// Closes the compact progress view; quits when the app was launched only for a Finder action.
+    public func dismissQuickStatus() {
+        isQuickExtractMode = false
+        if terminateAfterQuickAction {
+            NSApp.terminate(nil)
         }
     }
 
@@ -276,8 +287,7 @@ public final class ArchiveViewModel {
         savePanel.canCreateDirectories = true
         let baseName = ArchiveFileDetector.strippedArchiveName(for: sourceURL)
         let isZip = sourceURL.pathExtension.lowercased() == "zip"
-        let ext = isZip ? "zip" : "zip"
-        savePanel.nameFieldStringValue = "\(baseName)-repaired.\(ext)"
+        savePanel.nameFieldStringValue = "\(baseName)-repaired.zip"
         savePanel.directoryURL = sourceURL.deletingLastPathComponent()
         savePanel.message = isZip
             ? "Save the repaired ZIP archive."
@@ -395,7 +405,7 @@ public final class ArchiveViewModel {
 
     public func performQuickExtraction(urls: [URL], terminateWhenDone: Bool) {
         terminateAfterQuickAction = terminateWhenDone
-        handleIncomingURLs(urls, openedFromFinder: true, forcedMode: .decompress, action: .quickExtract)
+        handleIncomingURLs(urls, forcedMode: .decompress, action: .quickExtract)
     }
 
     private func finishQuickActionIfNeeded() async {
@@ -523,7 +533,7 @@ public final class ArchiveViewModel {
 
         currentTask = Task {
             var lastDest: URL?
-            for archive in targets {
+            for (index, archive) in targets.enumerated() {
                 do {
                     let dest = try await engine.decompress(
                         archiveURL: archive,
@@ -541,12 +551,14 @@ public final class ArchiveViewModel {
                     self.isProcessing = false
                     self.progress = nil
                     self.statusMessage = nil
+                    self.selectedItems = Array(targets[index...])
                     self.passwordPromptRequest = PasswordPromptRequest(archiveURL: archive, isRetry: false)
                     return
                 } catch ArchiveError.wrongPassword {
                     self.isProcessing = false
                     self.progress = nil
                     self.statusMessage = nil
+                    self.selectedItems = Array(targets[index...])
                     self.passwordPromptRequest = PasswordPromptRequest(archiveURL: archive, isRetry: true)
                     return
                 } catch is CancellationError, ArchiveError.cancelled {
@@ -570,8 +582,8 @@ public final class ArchiveViewModel {
                 ? "Extracted \(targets[0].lastPathComponent)"
                 : "Extracted \(targets.count) archives"
 
-            if self.revealInFinder, let lastDest {
-                NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: lastDest.path)
+            if self.revealInFinder, !self.isQuickExtractMode, let lastDest {
+                NSWorkspace.shared.activateFileViewerSelecting([lastDest])
             }
 
             if self.isQuickExtractMode {

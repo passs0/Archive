@@ -10,15 +10,10 @@ jobs:
     runs-on: xcode-27
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
-      - name: Select latest Xcode
-        run: |
-          XCODE_APP=$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -n 1 || true)
-          if [[ -n "$XCODE_APP" ]]; then
-            sudo xcode-select -s "$XCODE_APP/Contents/Developer"
-          fi
-          xcodebuild -version
+      - name: Xcode version
+        run: xcodebuild -version
 
       - name: Build Archive.app with dynamic icon
         run: |
@@ -47,7 +42,7 @@ jobs:
           du -sh "$APP_DIR" Archive.dmg
 
       - name: Upload Archive artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: Archive-macOS
           path: |

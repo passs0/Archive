@@ -181,6 +181,9 @@ public actor ArchiveEngine {
 
     // MARK: - Decompression
 
+    /// Extracts next to the archive (or into `destinationDirectory`) the way Archive Utility does:
+    /// one top-level item is extracted as-is, several go into a folder named after the archive,
+    /// and name collisions get a numeric suffix ("name 2"). Returns the item to reveal.
     public func decompress(
         archiveURL: URL,
         destinationDirectory: URL? = nil,
@@ -189,14 +192,165 @@ public actor ArchiveEngine {
         expectedEntryCount: Int = 0,
         onProgress: (@Sendable (Double) -> Void)? = nil
     ) async throws -> URL {
-        guard FileManager.default.fileExists(atPath: archiveURL.path) else {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: archiveURL.path) else {
             throw ArchiveError.invalidInput("Archive not found: \(archiveURL.lastPathComponent)")
         }
 
         let targetDir = destinationDirectory ?? archiveURL.deletingLastPathComponent()
-        try FileManager.default.createDirectory(at: targetDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: targetDir, withIntermediateDirectories: true)
 
+        if let selected = options.selectedEntryPaths, !selected.isEmpty {
+            return try await extract(
+                archiveURL: archiveURL, targetDir: targetDir, staged: false, password: password,
+                options: options, expectedEntryCount: expectedEntryCount, onProgress: onProgress
+            )
+        }
+
+        let staging = targetDir.appendingPathComponent(".Archive-\(UUID().uuidString)")
+        try fm.createDirectory(at: staging, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: staging) }
+
+        _ = try await extract(
+            archiveURL: archiveURL, targetDir: staging, staged: true, password: password,
+            options: options, expectedEntryCount: expectedEntryCount, onProgress: onProgress
+        )
+        return try place(
+            stagedItemsIn: staging,
+            into: targetDir,
+            baseName: ArchiveFileDetector.strippedArchiveName(for: archiveURL),
+            options: options
+        )
+    }
+
+    private func place(
+        stagedItemsIn staging: URL,
+        into targetDir: URL,
+        baseName: String,
+        options: DecompressOptions
+    ) throws -> URL {
+        let fm = FileManager.default
+        let macMetadata = staging.appendingPathComponent("__MACOSX")
+        if fm.fileExists(atPath: macMetadata.path) {
+            try? fm.removeItem(at: macMetadata)
+        }
+        let items = try fm.contentsOfDirectory(at: staging, includingPropertiesForKeys: nil, options: [])
+        guard !items.isEmpty else {
+            throw ArchiveError.invalidInput("The archive is empty.")
+        }
+
+        var container = targetDir
+        if items.count > 1 && options.createSubfolderWhenMultiple {
+            guard let folder = try resolveDestination(
+                targetDir.appendingPathComponent(baseName, isDirectory: true), policy: options.conflictPolicy
+            ) else { return targetDir }
+            try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+            container = folder
+        }
+
+        var placed: [URL] = []
+        for item in items {
+            guard let dest = try resolveDestination(
+                container.appendingPathComponent(item.lastPathComponent), policy: options.conflictPolicy
+            ) else { continue }
+            try fm.moveItem(at: item, to: dest)
+            placed.append(dest)
+        }
+        return container != targetDir ? container : (placed.first ?? targetDir)
+    }
+
+    /// Applies the conflict policy; returns nil when the item should be skipped.
+    private func resolveDestination(_ url: URL, policy: ConflictPolicy) throws -> URL? {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: url.path) else { return url }
+        switch policy {
+        case .skip:
+            return nil
+        case .overwrite:
+            try fm.trashItem(at: url, resultingItemURL: nil)
+            return url
+        case .rename:
+            let dir = url.deletingLastPathComponent()
+            var isDir: ObjCBool = false
+            fm.fileExists(atPath: url.path, isDirectory: &isDir)
+            let ext = isDir.boolValue ? "" : url.pathExtension
+            let stem = isDir.boolValue ? url.lastPathComponent : url.deletingPathExtension().lastPathComponent
+            var counter = 2
+            while true {
+                let name = ext.isEmpty ? "\(stem) \(counter)" : "\(stem) \(counter).\(ext)"
+                let candidate = dir.appendingPathComponent(name)
+                if !fm.fileExists(atPath: candidate.path) { return candidate }
+                counter += 1
+            }
+        }
+    }
+
+    private static let multiVolumeRegex = try? NSRegularExpression(pattern: #"\.part\d+\.rar$"#)
+
+    private static let libarchiveSuffixes = [
+        ".zip", ".7z", ".rar", ".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tbz",
+        ".tar.xz", ".txz", ".tar.zst", ".tzst", ".tar.lzma", ".iso", ".cab", ".lha", ".lzh",
+        ".xar", ".cpio", ".cpgz"
+    ]
+
+    /// Formats the system `bsdtar` (libarchive) reads reliably, excluding split volumes.
+    private func libarchiveCanExtract(_ archiveURL: URL) -> Bool {
+        let name = archiveURL.lastPathComponent.lowercased()
+        guard Self.libarchiveSuffixes.contains(where: name.hasSuffix) else { return false }
+        if let regex = Self.multiVolumeRegex,
+           regex.firstMatch(in: name, range: NSRange(name.startIndex..., in: name)) != nil {
+            return false
+        }
+        let stem = archiveURL.deletingPathExtension()
+        let fm = FileManager.default
+        if name.hasSuffix(".rar"), fm.fileExists(atPath: stem.appendingPathExtension("r00").path) { return false }
+        if name.hasSuffix(".zip"), fm.fileExists(atPath: stem.appendingPathExtension("z01").path) { return false }
+        return true
+    }
+
+    private static let bsdtarURL = URL(fileURLWithPath: "/usr/bin/bsdtar")
+
+    /// Tries the built-in libarchive extractor. Returns false (leaving `staging` empty) so callers can fall back.
+    private func extractWithLibarchive(archiveURL: URL, staging: URL) async throws -> Bool {
+        let fm = FileManager.default
+        guard fm.isExecutableFile(atPath: Self.bsdtarURL.path), libarchiveCanExtract(archiveURL) else { return false }
+
+        // Legacy-encoded filenames (e.g. Shift-JIS zips) need unar's charset detection.
+        let name = archiveURL.lastPathComponent.lowercased()
+        let tarFamily = name.contains(".tar") || name.hasSuffix(".tgz") || name.hasSuffix(".txz")
+            || name.hasSuffix(".tbz2") || name.hasSuffix(".tbz") || name.hasSuffix(".tzst")
+        if !tarFamily, tools.unar != nil {
+            let listing = try await runProcess(executable: Self.bsdtarURL, arguments: ["-tf", archiveURL.path])
+            guard listing.exitCode == 0, String(data: listing.stdout, encoding: .utf8) != nil else { return false }
+        }
+
+        let result = try await runProcess(
+            executable: Self.bsdtarURL,
+            arguments: ["-xf", archiveURL.path, "-C", staging.path]
+        )
+        if result.exitCode == 0 { return true }
+        for item in (try? fm.contentsOfDirectory(at: staging, includingPropertiesForKeys: nil, options: [])) ?? [] {
+            try? fm.removeItem(at: item)
+        }
+        return false
+    }
+
+    private func extract(
+        archiveURL: URL,
+        targetDir: URL,
+        staged: Bool,
+        password: String?,
+        options: DecompressOptions,
+        expectedEntryCount: Int,
+        onProgress: (@Sendable (Double) -> Void)?
+    ) async throws -> URL {
         let lowerName = archiveURL.lastPathComponent.lowercased()
+
+        if staged, password?.isEmpty != false,
+           try await extractWithLibarchive(archiveURL: archiveURL, staging: targetDir) {
+            onProgress?(1.0)
+            return targetDir
+        }
         if (lowerName.hasSuffix(".tar.zst") || lowerName.hasSuffix(".tzst")),
            let tar = tools.tar {
             var env = ProcessInfo.processInfo.environment
@@ -266,6 +420,7 @@ public actor ArchiveEngine {
                     password: password,
                     options: options,
                     expectedEntryCount: expectedEntryCount,
+                    noEnclosingDirectory: staged,
                     onProgress: onProgress
                 )
                 return targetDir
@@ -370,6 +525,7 @@ public actor ArchiveEngine {
         password: String?,
         options: DecompressOptions,
         expectedEntryCount: Int,
+        noEnclosingDirectory: Bool,
         onProgress: (@Sendable (Double) -> Void)?
     ) async throws {
         var args = ["-o", targetDir.path]
@@ -383,7 +539,7 @@ public actor ArchiveEngine {
             args.append("-s")
         }
 
-        if !options.createSubfolderWhenMultiple {
+        if noEnclosingDirectory || !options.createSubfolderWhenMultiple {
             args.append("-D")
         }
 
@@ -1095,22 +1251,27 @@ public actor ArchiveEngine {
         let stdinPipe = Pipe()
         process.standardInput = stdinPipe
 
+        // Drain both pipes while the process runs so large output can never fill the pipe and stall it.
         let outBuffer = LockedDataBuffer()
-        if let onStdoutChunk {
-            stdoutPipe.fileHandleForReading.readabilityHandler = { handle in
-                let chunk = handle.availableData
-                guard !chunk.isEmpty else { return }
-                outBuffer.append(chunk)
-                if let str = String(data: chunk, encoding: .utf8), !str.isEmpty {
-                    onStdoutChunk(str)
-                }
+        let errBuffer = LockedDataBuffer()
+        let wasCancelled = CancellationFlag()
+        stdoutPipe.fileHandleForReading.readabilityHandler = { handle in
+            let chunk = handle.availableData
+            guard !chunk.isEmpty else { return }
+            outBuffer.append(chunk)
+            if let onStdoutChunk, let str = String(data: chunk, encoding: .utf8), !str.isEmpty {
+                onStdoutChunk(str)
             }
+        }
+        stderrPipe.fileHandleForReading.readabilityHandler = { handle in
+            errBuffer.append(handle.availableData)
         }
 
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 process.terminationHandler = { proc in
                     stdoutPipe.fileHandleForReading.readabilityHandler = nil
+                    stderrPipe.fileHandleForReading.readabilityHandler = nil
                     let remainingOut = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
                     outBuffer.append(remainingOut)
                     if let onStdoutChunk,
@@ -1118,14 +1279,14 @@ public actor ArchiveEngine {
                        let str = String(data: remainingOut, encoding: .utf8), !str.isEmpty {
                         onStdoutChunk(str)
                     }
-                    let errData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
-                    if proc.terminationReason == .uncaughtSignal && Task.isCancelled {
+                    errBuffer.append(stderrPipe.fileHandleForReading.readDataToEndOfFile())
+                    if proc.terminationReason == .uncaughtSignal && wasCancelled.isSet {
                         continuation.resume(throwing: ArchiveError.cancelled)
                     } else {
                         continuation.resume(returning: ProcessOutput(
                             exitCode: proc.terminationStatus,
                             stdout: outBuffer.snapshot(),
-                            stderr: errData
+                            stderr: errBuffer.snapshot()
                         ))
                     }
                 }
@@ -1138,14 +1299,33 @@ public actor ArchiveEngine {
                     try? stdinPipe.fileHandleForWriting.close()
                 } catch {
                     stdoutPipe.fileHandleForReading.readabilityHandler = nil
+                    stderrPipe.fileHandleForReading.readabilityHandler = nil
                     continuation.resume(throwing: error)
                 }
             }
         } onCancel: {
+            wasCancelled.set()
             if process.isRunning {
                 process.terminate()
             }
         }
+    }
+}
+
+private final class CancellationFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+
+    var isSet: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return value
+    }
+
+    func set() {
+        lock.lock()
+        value = true
+        lock.unlock()
     }
 }
 

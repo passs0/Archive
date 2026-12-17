@@ -5,7 +5,7 @@
 <h1 align="center">Archive</h1>
 
 <p align="center">
-  A lightweight, native macOS archive utility powered by <code>unar</code> and system tools — 50× smaller than Keka.
+  A tiny native Mac archiver: double-click any archive to extract it, or drop files to compress.
 </p>
 
 <p align="center">
@@ -22,29 +22,34 @@
 
 ## What it does
 
-- **Compress with clean defaults:** Create `ZIP`, `TAR.GZ`, `TAR.ZST`, `TAR.XZ`, `TAR.BZ2`, `TAR`, `7Z`, `RAR`, `CPGZ`, and `DMG` archives, with split volumes and `.DS_Store` / resource-fork exclusion.
-- **Extract almost anything:** Powered by `unar`, `lsar`, `pkgutil`, and `innoextract` for `ZIP`, `7Z`, `RAR`, `TAR`, `GZ`, `XZ`, `ZST`, `ISO`, `CAB`, `LHA`, `XAR`, `PKG`, `DMG`, and `.exe` installers (including Inno Setup and multipart volumes).
-- **Inspect & extract selectively:** Preview archive contents with file sizes and encryption status, search entries, and extract only the files you check.
-- **Passwords & repair:** Encrypt `ZIP`, `7Z`, `RAR`, and `DMG` archives (`AES-256` where supported), get automatic password prompts on extraction, and repair or salvage damaged archives (`zip -FF` + multi-format recovery).
-- **Zero-bloat macOS integration:** Finder **Open With**, Dock drop, right-click **Services** (*Compress/Extract with Archive*), and one-click `unar` setup for Macs without Homebrew.
+- **Double-click to extract:** Open a ZIP, 7Z, RAR, TAR, ISO, CAB and more in Finder and it unpacks next to itself, just like Archive Utility. One item extracts directly, several go into a folder named after the archive, and name clashes become `name 2`.
+- **Quiet by design:** A small progress bar, a password prompt only when needed, and the app quits when it is done.
+- **Compress with clean defaults:** ZIP, TAR.GZ, TAR.ZST, TAR.XZ, TAR.BZ2, 7Z, RAR, CPGZ and DMG, with passwords, split volumes and optional `.DS_Store` exclusion.
+- **Inspect and repair:** Browse an archive, extract only what you check, or salvage a damaged one.
+- **Finder integration:** Right-click Services, Dock drop, and one button in Settings to make Archive the default app for archives.
 
 ## How it compares
 
-| | Archive | Keka |
-| --- | --- | --- |
-| **App bundle size** | **~2.0 MB** (with dynamic icon) | ~90–110 MB |
-| **Bundled CLI tools** | Uses system / Homebrew tools (no duplicate binaries) | Bundles universal (`arm64` + `x86_64`) tools |
-| **macOS design** | Native SwiftUI + Liquid Glass toolbar | Custom AppKit / Sparkle |
+| | Archive | Archive Utility | The Unarchiver | Keka |
+| --- | --- | --- | --- | --- |
+| **Double-click extraction** | Yes | Yes | Yes | Yes |
+| **Extracts RAR / 7Z / ZST** | Yes | No | Yes | Yes |
+| **Creates archives** | 10 formats | ZIP | No | Many |
+| **Open source** | MIT | No | Yes | Yes |
+| **App size** | ~2 MB | Built in | n/a | n/a |
 
 **Where Archive falls short:**
-- Requires `unar` (`brew install unar` or one-click **Download Engine** in the app) for `.rar`, `.7z`, `.iso`, and `.exe`, and `sevenzip` / `rar` for creating `.7z` / `.rar`.
-- No custom per-extension document icons, Sparkle auto-updater, or Apple Developer ID notarization yet.
+- Encrypted RAR and split volumes need the optional `unar` (`brew install unar`, or **Download Engine** in the app).
+- Creating 7Z or RAR needs `sevenzip` or `rar`; Keka bundles its own tools.
+- Ad-hoc signed, not notarized with a Developer ID yet.
 
 ## Install
 
-Download **`Archive-v1.0.1.dmg`** from [Releases](https://github.com/passs0/Archive/releases/latest) and drag `Archive.app` to `/Applications`.
+Download **`Archive-v1.1.0.dmg`** from [Releases](https://github.com/passs0/Archive/releases/latest) and drag `Archive.app` to `/Applications`.
 
-Or build from source (requires macOS 14+, Swift 6+, and `unar` via `brew install unar`; optional: `zstd`, `xz`, `sevenzip`, `innoextract`):
+Open **Settings** and choose **Make Archive the default app for archives** to have Finder use it.
+
+Or build from source (macOS 14+, Swift 6+):
 
 ```zsh
 git clone https://github.com/passs0/Archive.git && cd Archive
@@ -53,7 +58,7 @@ git clone https://github.com/passs0/Archive.git && cd Archive
 
 ## Credits
 
-Built on top of [The Unarchiver (`unar` / `lsar`)](https://theunarchiver.com/command-line), [innoextract](https://constexpr.org/innoextract/), and macOS system archiving tools (`zip`, `tar`, `ditto`, `hdiutil`, `pkgutil`).
+Built on macOS `bsdtar` (libarchive), `ditto`, `hdiutil` and `pkgutil`, with optional [unar](https://theunarchiver.com/command-line) and [innoextract](https://constexpr.org/innoextract/) as fallbacks.
 
 Built with [Google Antigravity](https://antigravity.google) — 100% AI-written code and UI, steered and tested by hand.
 
