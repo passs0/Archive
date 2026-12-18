@@ -81,7 +81,7 @@ struct ArchiveApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
 
     var body: some Scene {
-        WindowGroup("Archive") {
+        Window("Archive", id: "main") {
             ContentView(viewModel: appDelegate.viewModel)
         }
         .windowResizability(.contentSize)

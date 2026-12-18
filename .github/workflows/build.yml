@@ -3,7 +3,11 @@ name: Build Archive
 on:
   push:
     branches: [ main ]
+    tags: [ 'v*' ]
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -33,13 +37,17 @@ jobs:
             --minimum-deployment-target 14.0
 
           codesign --force --sign - "$APP_DIR"
+
+          VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" Resources/Info.plist)
+          DMG_NAME="Archive-v${VERSION}.dmg"
           ditto -c -k --sequesterRsrc --keepParent "$APP_DIR" Archive.zip
           mkdir -p dmg_root
           ditto "$APP_DIR" dmg_root/Archive.app
           ln -s /Applications dmg_root/Applications
-          hdiutil create -volname "Archive" -srcfolder dmg_root -ov -format UDZO Archive.dmg
+          hdiutil create -volname "Archive" -srcfolder dmg_root -ov -format UDZO "$DMG_NAME"
+          echo "DMG_NAME=$DMG_NAME" >> "$GITHUB_ENV"
           ls -lh "$APP_DIR/Contents/Resources"
-          du -sh "$APP_DIR" Archive.dmg
+          du -sh "$APP_DIR" "$DMG_NAME"
 
       - name: Upload Archive artifacts
         uses: actions/upload-artifact@v5
@@ -47,5 +55,14 @@ jobs:
           name: Archive-macOS
           path: |
             Archive.zip
-            Archive.dmg
+            ${{ env.DMG_NAME }}
           retention-days: 14
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            ${{ env.DMG_NAME }}
+            Archive.zip
+          generate_release_notes: true

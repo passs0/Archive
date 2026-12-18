@@ -12,10 +12,10 @@ enum DefaultArchiveHandler {
     }
 
     static var isDefault: Bool {
-        // Zip and RAR stand in for the whole set; a few exotic types may never be claimable.
-        [UTType.zip, UTType("com.rarlab.rar-archive")].allSatisfy { type in
-            type.flatMap { NSWorkspace.shared.urlForApplication(toOpen: $0) } == Bundle.main.bundleURL
-        }
+        // Zip, RAR, and 7z stand in for the whole set; a few exotic types may never be claimable.
+        [UTType.zip, UTType("com.rarlab.rar-archive"), UTType("org.7-zip.7-zip-archive")]
+            .compactMap { $0 }
+            .allSatisfy { NSWorkspace.shared.urlForApplication(toOpen: $0) == Bundle.main.bundleURL }
     }
 
     static func makeDefault() async {
